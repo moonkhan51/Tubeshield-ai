@@ -232,3 +232,4 @@ data/*.sqlite-journal
 data/*.sqlite-wal
 data/*.sqlite-shm
 data/*.sqlite3
+data/thumbnails/

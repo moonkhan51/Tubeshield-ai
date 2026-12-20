@@ -45,7 +45,38 @@ def initialize_database(database_path: Path) -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 analysis_id INTEGER NOT NULL UNIQUE,
                 result_json TEXT NOT NULL,
+                visual_result_json TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (analysis_id) REFERENCES channel_analyses(id)
+            )
+            """
+        )
+        columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(analysis_results)")
+        }
+        if "visual_result_json" not in columns:
+            connection.execute(
+                "ALTER TABLE analysis_results ADD COLUMN visual_result_json TEXT"
+            )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS thumbnail_metadata (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                analysis_id INTEGER NOT NULL,
+                video_id TEXT NOT NULL,
+                title TEXT,
+                source_url TEXT,
+                cached_path TEXT,
+                image_sha256 TEXT,
+                width INTEGER,
+                height INTEGER,
+                phash TEXT,
+                dhash TEXT,
+                dominant_colors TEXT,
+                ocr_text TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(analysis_id, video_id),
                 FOREIGN KEY (analysis_id) REFERENCES channel_analyses(id)
             )
             """
@@ -116,3 +147,84 @@ def load_analysis_result(database_path: Path, analysis_id: int) -> dict | None:
             (analysis_id,),
         ).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def save_thumbnail_metadata(
+    database_path: Path,
+    analysis_id: int,
+    thumbnails: Iterable[dict],
+) -> None:
+    """Persist thumbnail fingerprints and OCR metadata for one analysis."""
+    with sqlite3.connect(database_path) as connection:
+        connection.executemany(
+            """
+            INSERT INTO thumbnail_metadata (
+                analysis_id, video_id, title, source_url, cached_path,
+                image_sha256, width, height, phash, dhash,
+                dominant_colors, ocr_text
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(analysis_id, video_id) DO UPDATE SET
+                title = excluded.title,
+                source_url = excluded.source_url,
+                cached_path = excluded.cached_path,
+                image_sha256 = excluded.image_sha256,
+                width = excluded.width,
+                height = excluded.height,
+                phash = excluded.phash,
+                dhash = excluded.dhash,
+                dominant_colors = excluded.dominant_colors,
+                ocr_text = excluded.ocr_text,
+                created_at = CURRENT_TIMESTAMP
+            """,
+            [
+                (
+                    analysis_id,
+                    thumbnail["video_id"],
+                    thumbnail.get("title"),
+                    thumbnail.get("source_url"),
+                    thumbnail.get("cached_path"),
+                    thumbnail.get("image_sha256"),
+                    thumbnail.get("width"),
+                    thumbnail.get("height"),
+                    thumbnail.get("phash"),
+                    thumbnail.get("dhash"),
+                    json.dumps(thumbnail.get("dominant_colors", [])),
+                    thumbnail.get("ocr_text", ""),
+                )
+                for thumbnail in thumbnails
+            ],
+        )
+
+
+def save_visual_analysis_result(
+    database_path: Path,
+    analysis_id: int,
+    report: dict,
+) -> None:
+    """Persist visual intelligence evidence in the existing analysis row."""
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO analysis_results (
+                analysis_id, result_json, visual_result_json
+            )
+            VALUES (?, '{}', ?)
+            ON CONFLICT(analysis_id) DO UPDATE SET
+                visual_result_json = excluded.visual_result_json
+            """,
+            (analysis_id, json.dumps(report, ensure_ascii=False)),
+        )
+
+
+def load_visual_analysis_result(
+    database_path: Path,
+    analysis_id: int,
+) -> dict | None:
+    """Load a stored visual intelligence report."""
+    with sqlite3.connect(database_path) as connection:
+        row = connection.execute(
+            "SELECT visual_result_json FROM analysis_results WHERE analysis_id = ?",
+            (analysis_id,),
+        ).fetchone()
+    return json.loads(row[0]) if row and row[0] else None

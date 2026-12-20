@@ -75,3 +75,38 @@ generated locally and are intentionally excluded from Git.
 The application creates `data/tubeshield.db` automatically if it does not
 exist. Starting the app or calling `initialize_database` is safe for an
 existing database because table creation uses `CREATE TABLE IF NOT EXISTS`.
+
+## Milestone 3: visual and thumbnail intelligence
+
+TubeShield AI can compare public YouTube thumbnails using:
+
+- Perceptual and difference hashes
+- Dominant color palette comparisons
+- Brightness, contrast, edge-density and composition features
+- OCR text extraction when Tesseract is available
+- OCR headline and repeated-phrase comparisons
+- Side-by-side visual evidence in Streamlit
+
+Thumbnail images are downloaded once per unique public URL into
+`data/thumbnails/`. Invalid, missing and unavailable thumbnails are reported
+without fabricated results.
+
+Visual scores are descriptive evidence. They do not prove copied content,
+policy infringement or monetization outcome. Consistent channel branding can
+produce similar scores and should be reviewed separately from repeated
+production templates.
+
+### OCR setup
+
+Python package dependencies are included in `requirements.txt`. OCR additionally
+requires a Tesseract executable on the host system. If Tesseract is unavailable,
+TubeShield AI continues image, color and composition analysis while clearly
+marking OCR text as unavailable.
+
+### Visual score interpretation
+
+- **Perceptual/difference hash:** structure and edge arrangement similarity
+- **Color:** dominant palette percentage similarity
+- **Composition:** brightness, contrast, edge density and left/right/top/bottom balance
+- **OCR:** headline text sequence similarity
+- **Overall:** weighted visual evidence score, not a policy or copying determination
