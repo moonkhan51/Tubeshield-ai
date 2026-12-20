@@ -3,12 +3,16 @@
 from dotenv import load_dotenv
 import streamlit as st
 
-from modules.config import DATABASE_PATH
+from dataclasses import asdict
+
+from modules.config import DATABASE_PATH, THUMBNAIL_CACHE_DIR
 from modules.database import (
     create_analysis,
     initialize_database,
     save_videos,
     save_analysis_result,
+    save_thumbnail_metadata,
+    save_visual_analysis_result,
 )
 from modules.content_similarity import analyze_channel_content
 from modules.transcripts import (
@@ -19,6 +23,11 @@ from modules.transcripts import (
     segments_to_text,
 )
 from modules.validators import normalize_channel_input
+from modules.thumbnail_intelligence import (
+    analyze_uploaded_thumbnail,
+    analyze_visual_channel,
+    collect_and_analyze_thumbnails,
+)
 from modules.youtube_fetcher import (
     YouTubeConfigurationError,
     YouTubeFetchError,
@@ -273,6 +282,123 @@ with st.container(border=True):
                     st.write("- " + recommendation)
                 st.caption(content_report["caution"])
 
+                st.write("")
+                st.subheader("Visual Thumbnail Intelligence")
+                st.caption(
+                    "Visual similarity is descriptive evidence based on public "
+                    "thumbnail images, not an assessment of policy compliance."
+                )
+                with st.spinner("Downloading public thumbnails and comparing visual patterns..."):
+                    visual_records, missing_thumbnails, download_failures = (
+                        collect_and_analyze_thumbnails(
+                            videos,
+                            THUMBNAIL_CACHE_DIR,
+                        )
+                    )
+                    visual_report = analyze_visual_channel(
+                        visual_records,
+                        missing_thumbnails,
+                        download_failures,
+                    )
+                    save_thumbnail_metadata(
+                        DATABASE_PATH,
+                        analysis_id,
+                        [asdict(record) for record in visual_records],
+                    )
+                    save_visual_analysis_result(
+                        DATABASE_PATH,
+                        analysis_id,
+                        visual_report,
+                    )
+
+                visual_left, visual_middle, visual_right = st.columns(3)
+                visual_left.metric(
+                    "Thumbnails analyzed",
+                    visual_report["thumbnails_analyzed"],
+                )
+                visual_middle.metric(
+                    "Repeated visual groups",
+                    len(visual_report["repeated_templates"]),
+                )
+                visual_right.metric(
+                    "Repeated OCR phrases",
+                    len(visual_report["repeated_ocr_phrases"]),
+                )
+
+                if visual_report["missing_thumbnails"]:
+                    st.warning(
+                        "Missing thumbnails: "
+                        + ", ".join(visual_report["missing_thumbnails"])
+                    )
+                if visual_report["download_failures"]:
+                    for failure in visual_report["download_failures"]:
+                        st.warning(
+                            f"{failure['video_title']}: {failure['reason']}"
+                        )
+
+                st.markdown("**Most similar thumbnail pairs**")
+                if visual_report["most_similar_pairs"]:
+                    records_by_id = {
+                        record.video_id: record
+                        for record in visual_records
+                    }
+                    for pair in visual_report["most_similar_pairs"][:5]:
+                        with st.container(border=True):
+                            st.write(
+                                f"{pair['video_a']} vs {pair['video_b']} "
+                                f"- {pair['overall_similarity']:.1%}"
+                            )
+                            st.caption(pair["evidence"])
+                            columns = st.columns(2)
+                            record_a = records_by_id.get(pair["video_a_id"])
+                            record_b = records_by_id.get(pair["video_b_id"])
+                            if record_a:
+                                columns[0].image(
+                                    record_a.cached_path,
+                                    caption=record_a.title,
+                                    use_container_width=True,
+                                )
+                            if record_b:
+                                columns[1].image(
+                                    record_b.cached_path,
+                                    caption=record_b.title,
+                                    use_container_width=True,
+                                )
+                else:
+                    st.info("At least two valid thumbnails are needed for pair comparison.")
+
+                st.markdown("**Repeated visual templates**")
+                if visual_report["repeated_templates"]:
+                    for group in visual_report["repeated_templates"]:
+                        st.write("- " + ", ".join(group["video_titles"]))
+                else:
+                    st.info("No repeated visual template reached the 78% group threshold.")
+
+                st.markdown("**Repeated OCR text**")
+                if visual_report["repeated_ocr_phrases"]:
+                    for finding in visual_report["repeated_ocr_phrases"]:
+                        st.write(
+                            f"`{finding['phrase']}` appears in "
+                            + ", ".join(finding["video_titles"])
+                        )
+                else:
+                    st.info("No repeated OCR phrase was found.")
+
+                st.markdown("**Dominant color analysis**")
+                if visual_report["dominant_colors"]:
+                    st.dataframe(
+                        visual_report["dominant_colors"],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No valid thumbnail palette was available.")
+
+                st.markdown("**Visual recommendations**")
+                for recommendation in visual_report["recommendations"]:
+                    st.write("- " + recommendation)
+                st.caption(visual_report["caution"])
+
 st.write("")
 st.subheader("Analysis Results")
 st.markdown(
@@ -358,3 +484,52 @@ with st.expander("Add a transcript manually"):
         for recommendation in manual_report["recommendations"]:
             st.write("- " + recommendation)
         st.caption(manual_report["caution"])
+
+with st.expander("Add thumbnails manually"):
+    uploaded_thumbnails = st.file_uploader(
+        "Upload one or more thumbnail images",
+        type=["jpg", "jpeg", "png", "webp"],
+        accept_multiple_files=True,
+        key="manual-thumbnails",
+    )
+    manual_records = []
+    for index, uploaded_image in enumerate(uploaded_thumbnails):
+        try:
+            record = analyze_uploaded_thumbnail(
+                f"manual-thumbnail-{index}",
+                uploaded_image.name,
+                uploaded_image.getvalue(),
+                THUMBNAIL_CACHE_DIR,
+            )
+            manual_records.append(record)
+            st.image(
+                record.cached_path,
+                caption=f"{record.title} - OCR: {record.ocr_text or 'No text detected'}",
+                use_container_width=True,
+            )
+        except Exception as exc:
+            st.error(
+                f"{uploaded_image.name}: invalid or unavailable image "
+                f"({type(exc).__name__})"
+            )
+
+    if len(manual_records) >= 1:
+        manual_visual_report = analyze_visual_channel(
+            manual_records,
+            [],
+            [],
+        )
+        st.subheader("Manual Thumbnail Comparison")
+        st.metric(
+            "Thumbnails analyzed",
+            manual_visual_report["thumbnails_analyzed"],
+        )
+        if manual_visual_report["most_similar_pairs"]:
+            st.dataframe(
+                manual_visual_report["most_similar_pairs"],
+                use_container_width=True,
+                hide_index=True,
+            )
+        for recommendation in manual_visual_report["recommendations"]:
+            st.write("- " + recommendation)
+        st.caption(manual_visual_report["caution"])
