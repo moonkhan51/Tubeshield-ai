@@ -1,0 +1,847 @@
+"""Evidence-linked, qualitative channel-level repetition intelligence."""
+
+from hashlib import sha256
+from itertools import combinations
+import math
+import re
+
+
+_REPEATED_SECTIONS = (
+    ("opening", "repeated_openings"),
+    ("middle", "repeated_middle"),
+    ("ending", "repeated_endings"),
+)
+_SECTION_THRESHOLDS = {
+    "hook_similarity": 0.72,
+    "middle_similarity": 0.68,
+    "ending_similarity": 0.72,
+}
+
+
+def _normalize(value: str) -> str:
+    return re.sub(r"\W+", " ", (value or "").lower()).strip()
+
+
+def _as_strings(values) -> list[str]:
+    if not isinstance(values, (list, tuple, set)):
+        return []
+    return sorted({str(value).strip() for value in values if str(value).strip()})
+
+
+def _references(video_ids, video_titles) -> tuple[list[str], list[str], tuple[str, ...]]:
+    ids = _as_strings(video_ids)
+    titles = _as_strings(video_titles)
+    identities = tuple(f"id:{video_id}" for video_id in ids)
+    if not identities:
+        identities = tuple(f"title:{title}" for title in titles)
+    return ids, titles, identities
+
+
+def _pair_key(video_ids, video_titles) -> tuple[str, ...]:
+    ids, titles, _ = _references(video_ids, video_titles)
+    if len(ids) >= 2:
+        return tuple(sorted(ids))
+    return tuple(sorted(titles))
+
+
+def _evidence_id(category: str, kind: str, identity: tuple[str, ...]) -> str:
+    value = "|".join((category, kind, *identity))
+    digest = sha256(value.encode("utf-8")).hexdigest()[:12]
+    return f"{category}-{digest}"
+
+
+def _repeated_phrase_evidence(report: dict) -> list[dict]:
+    grouped = {}
+    for section, report_key in _REPEATED_SECTIONS:
+        for finding in report.get(report_key, []) or []:
+            if not isinstance(finding, dict):
+                continue
+            phrase = str(finding.get("phrase") or "").strip()
+            normalized_phrase = _normalize(phrase)
+            ids, titles, identities = _references(
+                finding.get("video_ids"),
+                finding.get("video_titles"),
+            )
+            if not normalized_phrase or len(identities) < 2:
+                continue
+
+            key = (normalized_phrase, identities)
+            item = grouped.get(key)
+            if item is None:
+                item = {
+                    "evidence_id": _evidence_id(
+                        "transcript",
+                        "repeated-phrase",
+                        (*identities, normalized_phrase),
+                    ),
+                    "category": "transcript",
+                    "type": "repeated_phrase",
+                    "sections": [],
+                    "video_ids": ids,
+                    "video_titles": titles,
+                    "phrase": phrase,
+                    "excerpts": [],
+                    "similarity_metrics": {},
+                    "correlated_signals": ["exact_ngram"],
+                    "confidence": "Moderate" if section == "middle" else "Low",
+                    "why_it_matters": "",
+                    "_identities": identities,
+                }
+                grouped[key] = item
+
+            section_label = {
+                "opening": "opening",
+                "middle": "middle",
+                "ending": "ending",
+            }[section]
+            if section_label not in item["sections"]:
+                item["sections"].append(section_label)
+            excerpt = str(finding.get("evidence_excerpt") or "").strip()
+            if excerpt and not any(
+                entry["text"] == excerpt and entry["section"] == section_label
+                for entry in item["excerpts"]
+            ):
+                item["excerpts"].append(
+                    {"video_titles": titles, "section": section_label, "text": excerpt}
+                )
+            if section_label == "middle":
+                item["confidence"] = "Moderate"
+
+    evidence = list(grouped.values())
+    for item in evidence:
+        if "middle" in item["sections"]:
+            item["why_it_matters"] = (
+                "Repeated wording in the body may point to a recycled explanation; "
+                "review the surrounding content and video-specific contribution."
+            )
+        else:
+            item["why_it_matters"] = (
+                "A repeated opening or sign-off can be legitimate branding. It is "
+                "context only unless the substantive video content is also repeated."
+            )
+    return evidence
+
+
+def _pairwise_transcript_evidence(report: dict, evidence: list[dict]) -> tuple[list[dict], list[dict]]:
+    pair_evidence = []
+    topic_context = []
+    seen_pairs = set()
+
+    for pair in report.get("pairwise", []) or []:
+        if not isinstance(pair, dict):
+            continue
+        ids = [str(pair.get("video_a_id") or ""), str(pair.get("video_b_id") or "")]
+        titles = [str(pair.get("video_a") or ""), str(pair.get("video_b") or "")]
+        pair_key = _pair_key(ids, titles)
+        if len(pair_key) < 2 or pair_key in seen_pairs:
+            continue
+        seen_pairs.add(pair_key)
+
+        measured_sections = [
+            key
+            for key, threshold in _SECTION_THRESHOLDS.items()
+            if _number(pair.get(key)) >= threshold
+        ]
+        metrics = {
+            key: _number(pair.get(key))
+            for key in (
+                "hook_similarity",
+                "middle_similarity",
+                "ending_similarity",
+                "full_similarity",
+            )
+            if pair.get(key) is not None
+        }
+
+        if measured_sections:
+            ids, titles, identities = _references(ids, titles)
+            matching_phrase = next(
+                (
+                    item
+                    for item in evidence
+                    if set(identities).issubset(set(item.get("_identities", ())))
+                    and any(
+                        _section_metric(section) in item["sections"]
+                        for section in measured_sections
+                    )
+                ),
+                None,
+            )
+            excerpts = _pair_excerpts(pair, measured_sections)
+            if matching_phrase:
+                matching_phrase["similarity_metrics"].update(metrics)
+                signal = "tfidf_section_similarity"
+                if signal not in matching_phrase["correlated_signals"]:
+                    matching_phrase["correlated_signals"].append(signal)
+                for excerpt in excerpts:
+                    if excerpt not in matching_phrase["excerpts"]:
+                        matching_phrase["excerpts"].append(excerpt)
+                continue
+
+            all_sections_similar = len(measured_sections) == len(_SECTION_THRESHOLDS)
+            kind = (
+                "similar_narrative_structure"
+                if all_sections_similar
+                else (
+                    "similar_middle_content"
+                    if "middle_similarity" in measured_sections
+                    else "similar_opening_or_ending"
+                )
+            )
+            item = {
+                "evidence_id": _evidence_id("transcript", kind, pair_key),
+                "category": "transcript",
+                "type": kind,
+                "sections": [_section_metric(section) for section in measured_sections],
+                "video_ids": ids,
+                "video_titles": titles,
+                "phrase": "",
+                "excerpts": excerpts,
+                "similarity_metrics": metrics,
+                "correlated_signals": ["tfidf_section_similarity"],
+                "confidence": "Low",
+                "why_it_matters": (
+                    "Section similarity can reflect a shared topic or format. "
+                    "This is a review cue, not proof that the underlying substance is repeated."
+                ),
+            }
+            pair_evidence.append(item)
+            continue
+
+        full_similarity = _number(pair.get("full_similarity"))
+        if full_similarity < 0.15:
+            continue
+        ids, titles, identities = _references(ids, titles)
+        if any(
+            set(identities).issubset(set(item.get("_identities", ())))
+            for item in evidence
+        ):
+            continue
+        topic_context.append(
+            {
+                "video_ids": ids,
+                "video_titles": titles,
+                "full_similarity": full_similarity,
+                "confidence": "Low",
+                "excerpts": [
+                    {
+                        "video_title": str(pair.get(title_key) or ""),
+                        "section": "full transcript",
+                        "text": str(pair.get(field) or "").strip(),
+                    }
+                    for title_key, field in (
+                        ("video_a", "full_excerpt_a"),
+                        ("video_b", "full_excerpt_b"),
+                    )
+                    if str(pair.get(field) or "").strip()
+                ],
+                "interpretation": (
+                    "Some transcript vocabulary overlaps, but no repeated passage "
+                    "or high section match was identified. Shared topics are not "
+                    "treated as a repetitive-content finding; material variation "
+                    "and viewer value cannot be determined from this score."
+                ),
+            }
+        )
+    return pair_evidence, topic_context
+
+
+def _section_metric(metric: str) -> str:
+    return {
+        "hook_similarity": "opening",
+        "middle_similarity": "middle",
+        "ending_similarity": "ending",
+    }.get(metric, metric)
+
+
+def _pair_excerpts(pair: dict, sections) -> list[dict]:
+    section_fields = {
+        "hook_similarity": ("opening", "hook_excerpt_a", "hook_excerpt_b"),
+        "middle_similarity": ("middle", "middle_excerpt_a", "middle_excerpt_b"),
+        "ending_similarity": ("ending", "ending_excerpt_a", "ending_excerpt_b"),
+        "opening": ("opening", "hook_excerpt_a", "hook_excerpt_b"),
+        "middle": ("middle", "middle_excerpt_a", "middle_excerpt_b"),
+        "ending": ("ending", "ending_excerpt_a", "ending_excerpt_b"),
+    }
+    results = []
+    for section in sections:
+        label, field_a, field_b = section_fields.get(section, ("", "", ""))
+        if not label:
+            continue
+        for title_key, field in (
+            ("video_a", field_a),
+            ("video_b", field_b),
+        ):
+            text = str(pair.get(field) or "").strip()
+            if text:
+                results.append(
+                    {
+                        "video_title": str(pair.get(title_key) or ""),
+                        "section": label,
+                        "text": text,
+                    }
+                )
+    return results
+
+
+def _number(value) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(number) or number < 0:
+        return 0.0
+    return min(number, 1.0)
+
+
+def _count(value) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _visual_evidence(report: dict) -> list[dict]:
+    evidence_by_pair = {}
+    pairs = report.get("pairwise") or report.get("most_similar_pairs") or []
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            continue
+        ids = [str(pair.get("video_a_id") or ""), str(pair.get("video_b_id") or "")]
+        titles = [str(pair.get("video_a") or ""), str(pair.get("video_b") or "")]
+        pair_key = _pair_key(ids, titles)
+        if len(pair_key) < 2:
+            continue
+        ids, titles, identities = _references(ids, titles)
+        evidence_by_pair.setdefault(
+            pair_key,
+            {
+                "evidence_id": _evidence_id(
+                    "visual",
+                    "thumbnail-pair",
+                    pair_key,
+                ),
+                "category": "visual",
+                "type": "similar_thumbnail_pattern",
+                "sections": ["thumbnail"],
+                "video_ids": ids,
+                "video_titles": titles,
+                "phrase": "",
+                "excerpts": [],
+                "similarity_metrics": {},
+                "correlated_signals": [
+                    "perceptual_hash",
+                    "difference_hash",
+                    "color",
+                    "composition",
+                ],
+                "confidence": "Low",
+                "why_it_matters": (
+                    "A similar thumbnail pattern may be a recurring series style or "
+                    "branding. Image metrics are correlated and are counted as one "
+                    "pair-level observation."
+                ),
+                "_identities": identities,
+                "_pair_key": pair_key,
+            },
+        )
+        item = evidence_by_pair[pair_key]
+        item["similarity_metrics"] = {
+            key: _number(pair.get(key))
+            for key in (
+                "overall_similarity",
+                "perceptual_similarity",
+                "difference_hash_similarity",
+                "color_similarity",
+                "composition_similarity",
+                "ocr_similarity",
+                "ocr_placement_similarity",
+            )
+            if pair.get(key) is not None
+        }
+        if pair.get("evidence"):
+            item["excerpts"].append(
+                {"section": "thumbnail", "text": str(pair["evidence"])}
+            )
+
+    grouped_pairs = set()
+    template_evidence = []
+    for group in report.get("repeated_templates", []) or []:
+        if isinstance(group, dict):
+            ids = _as_strings(group.get("video_ids"))
+            titles = _as_strings(group.get("video_titles"))
+        elif isinstance(group, (list, tuple)):
+            ids, titles = [], _as_strings(group)
+        else:
+            continue
+        group_key = tuple(sorted(ids)) if len(ids) >= 2 else tuple(sorted(titles))
+        if len(group_key) < 2:
+            continue
+        group_id = _evidence_id("visual", "template-group", group_key)
+        affected_pair_keys = [
+            pair_key
+            for pair_key in evidence_by_pair
+            if set(pair_key).issubset(set(group_key))
+        ]
+        if affected_pair_keys:
+            grouped_pairs.update(affected_pair_keys)
+            pair_items = [evidence_by_pair[key] for key in affected_pair_keys]
+            template_evidence.append(
+                {
+                    "evidence_id": group_id,
+                    "category": "visual",
+                    "type": "similar_thumbnail_template_group",
+                    "sections": ["thumbnail"],
+                    "video_ids": ids,
+                    "video_titles": titles,
+                    "phrase": "",
+                    "excerpts": [
+                        excerpt
+                        for item in pair_items
+                        for excerpt in item["excerpts"]
+                    ],
+                    "similarity_metrics": {},
+                    "pairwise_metrics": [
+                        {
+                            "video_ids": item["video_ids"],
+                            "video_titles": item["video_titles"],
+                            "metrics": item["similarity_metrics"],
+                        }
+                        for item in pair_items
+                    ],
+                    "correlated_signals": sorted(
+                        {
+                            signal
+                            for item in pair_items
+                            for signal in item["correlated_signals"]
+                        }
+                    ),
+                    "confidence": "Low",
+                    "why_it_matters": (
+                        "A repeated visual template is descriptive evidence. Consistent "
+                        "branding and recurring series formats may explain the pattern; "
+                        "the measurements from its thumbnail pairs are grouped together."
+                    ),
+                    "_identities": tuple(f"id:{value}" for value in ids)
+                    or tuple(f"title:{value}" for value in titles),
+                    "_pair_key": group_key,
+                }
+            )
+        else:
+            item = {
+                "evidence_id": group_id,
+                "category": "visual",
+                "type": "similar_thumbnail_template_group",
+                "sections": ["thumbnail"],
+                "video_ids": ids,
+                "video_titles": titles,
+                "phrase": "",
+                "excerpts": [],
+                "similarity_metrics": {},
+                "correlated_signals": ["visual_template_cluster"],
+                "confidence": "Low",
+                "why_it_matters": (
+                    "A repeated visual template is descriptive evidence. Consistent "
+                    "branding and recurring series formats may explain the pattern."
+                ),
+                "_identities": tuple(f"id:{value}" for value in ids)
+                or tuple(f"title:{value}" for value in titles),
+                "_pair_key": group_key,
+            }
+            evidence_by_pair[group_key] = item
+
+    evidence_by_pair = {
+        key: item
+        for key, item in evidence_by_pair.items()
+        if key not in grouped_pairs
+    }
+    for item in template_evidence:
+        evidence_by_pair[item["_pair_key"]] = item
+
+    for finding in report.get("repeated_ocr_phrases", []) or []:
+        if not isinstance(finding, dict):
+            continue
+        phrase = str(finding.get("phrase") or "").strip()
+        ids, titles, _ = _references(
+            finding.get("video_ids"),
+            finding.get("video_titles"),
+        )
+        group_key = tuple(sorted(ids)) if len(ids) >= 2 else tuple(sorted(titles))
+        if not phrase or len(group_key) < 2:
+            continue
+        phrase_norm = _normalize(phrase)
+        matching = [
+            item
+            for item in evidence_by_pair.values()
+            if set(item["_pair_key"]).issubset(set(group_key))
+            or set(group_key).issubset(set(item["_pair_key"]))
+        ]
+        if matching:
+            item = matching[0]
+            if len(matching) > 1:
+                matched_keys = [matched["_pair_key"] for matched in matching]
+                pairwise_metrics = []
+                excerpts = []
+                signals = set()
+                all_ids = set(ids)
+                all_titles = set(titles)
+                for matched in matching:
+                    all_ids.update(matched["video_ids"])
+                    all_titles.update(matched["video_titles"])
+                    signals.update(matched["correlated_signals"])
+                    excerpts.extend(matched["excerpts"])
+                    if matched.get("pairwise_metrics"):
+                        pairwise_metrics.extend(matched["pairwise_metrics"])
+                    elif matched["similarity_metrics"]:
+                        pairwise_metrics.append(
+                            {
+                                "video_ids": matched["video_ids"],
+                                "video_titles": matched["video_titles"],
+                                "metrics": matched["similarity_metrics"],
+                            }
+                        )
+                item.update(
+                    {
+                        "evidence_id": _evidence_id(
+                            "visual",
+                            "thumbnail-pattern-group",
+                            group_key,
+                        ),
+                        "type": "similar_thumbnail_pattern_group",
+                        "video_ids": sorted(all_ids),
+                        "video_titles": sorted(all_titles),
+                        "excerpts": list(
+                            {
+                                (excerpt.get("section"), excerpt.get("text")): excerpt
+                                for excerpt in excerpts
+                            }.values()
+                        ),
+                        "similarity_metrics": {},
+                        "pairwise_metrics": pairwise_metrics,
+                        "correlated_signals": sorted(signals),
+                        "_identities": tuple(f"id:{value}" for value in all_ids)
+                        or tuple(f"title:{value}" for value in all_titles),
+                        "_pair_key": group_key,
+                    }
+                )
+                for matched_key in matched_keys:
+                    evidence_by_pair.pop(matched_key, None)
+                evidence_by_pair[group_key] = item
+            item.setdefault("repeated_ocr_phrases", [])
+            if phrase not in item["repeated_ocr_phrases"]:
+                item["repeated_ocr_phrases"].append(phrase)
+            continue
+        evidence_by_pair[group_key] = {
+            "evidence_id": _evidence_id(
+                "visual",
+                "repeated-ocr",
+                (*group_key, phrase_norm),
+            ),
+            "category": "visual",
+            "type": "repeated_thumbnail_text",
+            "sections": ["thumbnail_text"],
+            "video_ids": ids,
+            "video_titles": titles,
+            "phrase": phrase,
+            "excerpts": [{"section": "thumbnail_text", "text": phrase}],
+            "similarity_metrics": {},
+            "correlated_signals": ["ocr_text"],
+            "confidence": "Low",
+            "why_it_matters": (
+                "Repeated thumbnail wording may be a branded series label or "
+                "headline template; it is not counted separately from matching visual evidence."
+            ),
+            "_identities": tuple(f"id:{value}" for value in ids)
+            or tuple(f"title:{value}" for value in titles),
+            "_pair_key": group_key,
+        }
+
+    evidence = [
+        item
+        for item in evidence_by_pair.values()
+        if _number(item["similarity_metrics"].get("overall_similarity")) >= 0.78
+        or item.get("repeated_ocr_phrases")
+        or item.get("pairwise_metrics")
+        or item["type"] == "repeated_thumbnail_text"
+        or item["type"] == "similar_thumbnail_template_group"
+    ]
+    for item in evidence:
+        item.pop("_identities", None)
+        item.pop("_pair_key", None)
+    return evidence
+
+
+def _middle_pair_count(evidence: list[dict]) -> int:
+    pairs = set()
+    for item in evidence:
+        if (
+            item["category"] != "transcript"
+            or "middle" not in item["sections"]
+            or item["type"] != "repeated_phrase"
+        ):
+            continue
+        ids, titles, _ = _references(item.get("video_ids"), item.get("video_titles"))
+        refs = ids if len(ids) >= 2 else titles
+        pairs.update(tuple(sorted(pair)) for pair in combinations(refs, 2))
+    return len(pairs)
+
+
+def _transcript_level(evidence: list[dict]) -> str:
+    middle_pairs = _middle_pair_count(evidence)
+    if middle_pairs >= 3:
+        return "Elevated"
+    if middle_pairs:
+        return "Moderate"
+
+    structured_pairs = {
+        _pair_key(item.get("video_ids"), item.get("video_titles"))
+        for item in evidence
+        if item["category"] == "transcript"
+        and item["type"] == "similar_narrative_structure"
+    }
+    if len(structured_pairs) >= 3:
+        return "Moderate"
+    return "Low"
+
+
+def _indicator(
+    status: str,
+    level: str,
+    finding_count: int,
+    summary: str,
+    confidence: str = "Low",
+) -> dict:
+    return {
+        "status": status,
+        "level": level,
+        "finding_count": finding_count,
+        "confidence": confidence if status != "NOT ASSESSED" else "NOT ASSESSED",
+        "summary": summary,
+    }
+
+
+def _recommendations(evidence: list[dict]) -> list[dict]:
+    grouped = {}
+    for item in evidence:
+        if item["category"] == "transcript" and "middle" in item["sections"]:
+            text = (
+                "Review the repeated body passage and replace recycled explanation "
+                "with video-specific examples or analysis."
+            )
+        elif item["category"] == "transcript" and "opening" in item["sections"]:
+            text = (
+                "Review whether repeated openings also repeat the substantive setup; "
+                "a consistent greeting alone can be retained."
+            )
+        elif item["category"] == "transcript" and "ending" in item["sections"]:
+            text = (
+                "A consistent sign-off can be retained; check that each video's "
+                "main explanation and conclusion remain specific to its subject."
+            )
+        elif item["category"] == "transcript":
+            text = (
+                "Review the similar transcript sections and vary the explanation, "
+                "examples, or narrative progression where the substance is repeated."
+            )
+        else:
+            text = (
+                "Keep recognizable channel branding if useful, while varying "
+                "thumbnail composition or headline when the videos have different focuses."
+            )
+        recommendation = grouped.setdefault(
+            text,
+            {"text": text, "evidence_ids": [], "video_ids": []},
+        )
+        recommendation["evidence_ids"].append(item["evidence_id"])
+        recommendation["video_ids"] = sorted(
+            set(recommendation["video_ids"]) | set(item["video_ids"])
+        )
+    return list(grouped.values())
+
+
+def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | None) -> dict:
+    """Combine existing reports without treating similarity as a policy verdict."""
+    transcript_report = transcript_report or {}
+    visual_report = visual_report or {}
+    transcript_video_count = _count(transcript_report.get("videos_analyzed"))
+    thumbnail_count = _count(visual_report.get("thumbnails_analyzed"))
+    transcript_assessed = transcript_video_count >= 2
+    visual_assessed = thumbnail_count >= 2
+
+    if transcript_assessed:
+        transcript_evidence = _repeated_phrase_evidence(transcript_report)
+        pair_evidence, topic_context = _pairwise_transcript_evidence(
+            transcript_report,
+            transcript_evidence,
+        )
+        for item in transcript_evidence:
+            item.pop("_identities", None)
+        transcript_evidence.extend(pair_evidence)
+    else:
+        transcript_evidence = []
+        topic_context = []
+    visual_evidence = _visual_evidence(visual_report) if visual_assessed else []
+    evidence = transcript_evidence + visual_evidence
+
+    transcript_level = (
+        _transcript_level(transcript_evidence)
+        if transcript_assessed
+        else "NOT ASSESSED"
+    )
+    if transcript_assessed:
+        transcript_status = (
+            "PATTERN INDICATORS OBSERVED"
+            if transcript_evidence
+            else "NO ISSUE DETECTED IN AVAILABLE EVIDENCE"
+        )
+        transcript_summary = (
+            "Transcript patterns are review cues only; repeated openings or endings "
+            "are not treated as problems without substantive overlap."
+            if transcript_evidence
+            else "No repeated transcript pattern was detected in the available transcripts."
+        )
+    else:
+        transcript_status = "NOT ASSESSED"
+        transcript_summary = "No usable transcript analysis was available."
+
+    visual_level = "NOT ASSESSED"
+    if visual_assessed:
+        visual_level = (
+            "Moderate"
+            if len(visual_evidence) >= 3
+            else "Low"
+        )
+        visual_status = (
+            "VISUAL PATTERN OBSERVED (CONTEXT ONLY)"
+            if visual_evidence
+            else "NO ISSUE DETECTED IN AVAILABLE EVIDENCE"
+        )
+        visual_summary = (
+            "Visual patterns are descriptive and may reflect branding or recurring "
+            "series formats; image measurements are grouped as one observation per pair."
+            if visual_evidence
+            else "No repeated thumbnail pattern was detected in the available images."
+        )
+    else:
+        visual_status = "NOT ASSESSED"
+        visual_summary = "No valid thumbnail analysis was available."
+
+    assessed_levels = [
+        level
+        for level in (transcript_level, "Low" if visual_assessed else "NOT ASSESSED")
+        if level != "NOT ASSESSED"
+    ]
+    overall_level = max(
+        assessed_levels,
+        key={"Low": 0, "Moderate": 1, "Elevated": 2}.__getitem__,
+        default="NOT ASSESSED",
+    )
+    any_assessed = transcript_assessed or visual_assessed
+    overall_status = (
+        "ASSESSED"
+        if any_assessed
+        else "NOT ASSESSED"
+    )
+    overall_summary = (
+        "Qualitative pattern indicators are based only on the supplied transcript "
+        "and thumbnail evidence; they do not predict or determine YouTube decisions. "
+        "Visual-only similarity does not raise the overall channel indicator."
+        if any_assessed
+        else "There is not enough transcript or thumbnail evidence to assess this channel."
+    )
+
+    recommendations = _recommendations(evidence)
+    return {
+        "summary": {
+            "status": overall_status,
+            "level": overall_level,
+            "text": overall_summary,
+            "confidence": (
+                "Moderate"
+                if any(
+                    item["type"] == "repeated_phrase"
+                    and "middle" in item["sections"]
+                    for item in transcript_evidence
+                )
+                else ("Low" if any_assessed else "NOT ASSESSED")
+            ),
+        },
+        "indicators": {
+            "transcript": _indicator(
+                transcript_status,
+                transcript_level,
+                len(transcript_evidence),
+                transcript_summary,
+                (
+                    "Moderate"
+                    if any(
+                        item["type"] == "repeated_phrase"
+                        and "middle" in item["sections"]
+                        for item in transcript_evidence
+                    )
+                    else "Low"
+                ),
+            ),
+            "visual": _indicator(
+                visual_status,
+                visual_level,
+                len(visual_evidence),
+                visual_summary,
+                "Low",
+            ),
+        },
+        "repetitive_content": {
+            "status": transcript_status,
+            "level": transcript_level,
+            "interpretation": (
+                "Transcript and structure patterns are review cues. They do not "
+                "establish generic or mass-produced content, viewer value, or a "
+                "YouTube policy decision."
+            ),
+        },
+        "reused_content": {
+            "status": "NOT ASSESSED",
+            "reason": (
+                "The available reports compare videos within this channel but do not "
+                "establish external source provenance, ownership, or the creator's "
+                "commentary and transformation."
+            ),
+        },
+        "branding_and_recurring_formats": {
+            "interpretation": (
+                "Consistent branding, shared intros/outros, and recurring formats "
+                "are not findings by themselves. Review whether the substantive "
+                "content differs meaningfully."
+            )
+        },
+        "shared_topic_context": topic_context,
+        "evidence": evidence,
+        "recommendations": recommendations,
+        "coverage": {
+            "transcripts": {
+                "status": "ASSESSED" if transcript_assessed else "NOT ASSESSED",
+                "videos_analyzed": transcript_video_count,
+                "missing_transcripts": _as_strings(
+                    transcript_report.get("missing_transcripts")
+                ),
+            },
+            "visual": {
+                "status": "ASSESSED" if visual_assessed else "NOT ASSESSED",
+                "thumbnails_analyzed": thumbnail_count,
+                "missing_thumbnails": _as_strings(
+                    visual_report.get("missing_thumbnails")
+                ),
+            },
+            "reused_content": "NOT ASSESSED",
+        },
+        "limitations": [
+            "Similarity values are descriptive heuristics, not probabilities or policy determinations.",
+            "Topic overlap, consistent branding, and recurring formats can produce similarity findings.",
+            "The available reports do not establish original-source provenance or audience value.",
+            "Only the analyzed public videos and available transcripts/thumbnails are covered.",
+        ],
+        "policy_reference": {
+            "url": "https://support.google.com/youtube/answer/1311392?hl=en",
+            "reviewed_on": "2026-12-20",
+        },
+    }

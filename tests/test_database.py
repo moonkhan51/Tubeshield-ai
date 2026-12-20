@@ -76,6 +76,10 @@ def test_analysis_result_persistence(tmp_path):
         "videos_analyzed": 2,
         "missing_transcripts": [],
         "recommendations": ["Review repeated openings."],
+        "risk_intelligence": {
+            "summary": {"status": "ASSESSED", "level": "Low"},
+            "reused_content": {"status": "NOT ASSESSED"},
+        },
     }
 
     save_analysis_result(database_path, analysis_id, report)
@@ -84,6 +88,7 @@ def test_analysis_result_persistence(tmp_path):
 
     loaded = load_analysis_result(database_path, analysis_id)
     assert loaded["videos_analyzed"] == 3
+    assert loaded["risk_intelligence"]["reused_content"]["status"] == "NOT ASSESSED"
 
 
 def test_initialize_database_migrates_existing_legacy_database(tmp_path):

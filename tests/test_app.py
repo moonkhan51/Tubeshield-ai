@@ -7,16 +7,19 @@ import modules.thumbnail_intelligence as thumbnail_module
 import modules.config as config_module
 import modules.transcripts as transcript_module
 import modules.youtube_fetcher as youtube_module
+from modules.database import load_analysis_result, load_visual_analysis_result
 from modules.thumbnail_intelligence import ThumbnailAnalysis
 from modules.transcripts import TranscriptSegment
 
 
-def test_homepage_renders_without_fake_results():
+def test_homepage_renders_without_fake_results(monkeypatch, tmp_path):
+    monkeypatch.setattr(config_module, "DATABASE_PATH", tmp_path / "homepage-test.db")
     app_path = Path(__file__).resolve().parent.parent / "app.py"
     app = AppTest.from_file(app_path, default_timeout=10).run(timeout=10)
 
     assert not app.exception
     assert app.button[0].label == "Analyze Channel"
+    assert any(element.value == "Channel Risk Intelligence" for element in app.subheader) is False
     assert any(
         "Health and policy-risk analysis is not available yet" in element.value
         for element in app.markdown
@@ -99,4 +102,9 @@ def test_channel_flow_renders_visual_dashboard_without_network(monkeypatch, tmp_
 
     assert not app.exception
     assert any(element.value == "Visual Thumbnail Intelligence" for element in app.subheader)
+    assert any(element.value == "Channel Risk Intelligence" for element in app.subheader)
     assert any(element.label == "Thumbnails analyzed" for element in app.metric)
+    persisted_report = load_analysis_result(config_module.DATABASE_PATH, 1)
+    persisted_visual = load_visual_analysis_result(config_module.DATABASE_PATH, 1)
+    assert persisted_report["risk_intelligence"]["summary"]["status"] == "NOT ASSESSED"
+    assert persisted_visual["thumbnails_analyzed"] == 1
