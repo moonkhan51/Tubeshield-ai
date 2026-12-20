@@ -338,8 +338,8 @@ with st.container(border=True):
 
                 st.markdown("**Most similar thumbnail pairs**")
                 if visual_report["most_similar_pairs"]:
-                    records_by_title = {
-                        record.title: record
+                    records_by_id = {
+                        record.video_id: record
                         for record in visual_records
                     }
                     for pair in visual_report["most_similar_pairs"][:5]:
@@ -350,8 +350,8 @@ with st.container(border=True):
                             )
                             st.caption(pair["evidence"])
                             columns = st.columns(2)
-                            record_a = records_by_title.get(pair["video_a"])
-                            record_b = records_by_title.get(pair["video_b"])
+                            record_a = records_by_id.get(pair["video_a_id"])
+                            record_b = records_by_id.get(pair["video_b_id"])
                             if record_a:
                                 columns[0].image(
                                     record_a.cached_path,
@@ -369,8 +369,8 @@ with st.container(border=True):
 
                 st.markdown("**Repeated visual templates**")
                 if visual_report["repeated_templates"]:
-                    for titles in visual_report["repeated_templates"]:
-                        st.write("- " + ", ".join(titles))
+                    for group in visual_report["repeated_templates"]:
+                        st.write("- " + ", ".join(group["video_titles"]))
                 else:
                     st.info("No repeated visual template reached the 78% group threshold.")
 

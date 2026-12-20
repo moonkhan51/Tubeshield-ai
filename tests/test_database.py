@@ -1,5 +1,7 @@
 import sqlite3
 
+import pytest
+
 from modules.database import (
     create_analysis,
     initialize_database,
@@ -141,7 +143,10 @@ def test_thumbnail_and_visual_result_persistence(tmp_path):
                 "phash": "0123",
                 "dhash": "4567",
                 "dominant_colors": [{"hex": "#ff0000", "percentage": 50.0}],
+                "color_histogram": [1.0, 0.0],
                 "ocr_text": "TEST HEADLINE",
+                "ocr_placement": {"available": True, "left": 0.4, "top": 0.3},
+                "composition": {"brightness": 0.5},
             }
         ],
     )
@@ -159,3 +164,79 @@ def test_thumbnail_and_visual_result_persistence(tmp_path):
 
     assert thumbnail == ("video1", "TEST HEADLINE", "0123")
     assert load_visual_analysis_result(database_path, analysis_id) == visual_report
+
+
+def test_database_enforces_foreign_keys_for_analysis_data(tmp_path):
+    database_path = tmp_path / "test.db"
+    initialize_database(database_path)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        save_thumbnail_metadata(
+            database_path,
+            999,
+            [{"video_id": "video1"}],
+        )
+
+
+def test_existing_visual_schema_migrates_thumbnail_fingerprints(tmp_path):
+    database_path = tmp_path / "legacy-visual.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE channel_analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_url TEXT NOT NULL,
+                channel_id TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE analysis_results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                analysis_id INTEGER NOT NULL UNIQUE,
+                result_json TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE thumbnail_metadata (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                analysis_id INTEGER NOT NULL,
+                video_id TEXT NOT NULL,
+                title TEXT,
+                source_url TEXT,
+                cached_path TEXT,
+                image_sha256 TEXT,
+                width INTEGER,
+                height INTEGER,
+                phash TEXT,
+                dhash TEXT,
+                dominant_colors TEXT,
+                ocr_text TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(analysis_id, video_id)
+            )
+            """
+        )
+
+    initialize_database(database_path)
+
+    with sqlite3.connect(database_path) as connection:
+        result_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(analysis_results)")
+        }
+        thumbnail_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(thumbnail_metadata)")
+        }
+
+    assert "visual_result_json" in result_columns
+    assert {
+        "color_histogram",
+        "ocr_placement_json",
+        "composition_json",
+    } <= thumbnail_columns

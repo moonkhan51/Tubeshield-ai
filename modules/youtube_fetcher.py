@@ -17,6 +17,15 @@ class YouTubeFetchError(RuntimeError):
     """Raised when YouTube API retrieval fails."""
 
 
+def best_thumbnail_url(thumbnails: dict[str, dict]) -> str:
+    """Choose the highest available standard YouTube thumbnail resolution."""
+    for size in ("maxres", "standard", "high", "medium", "default"):
+        thumbnail = thumbnails.get(size)
+        if thumbnail and thumbnail.get("url"):
+            return thumbnail["url"]
+    return ""
+
+
 @dataclass
 class ChannelSnapshot:
     channel_id: str
@@ -98,7 +107,6 @@ class YouTubeFetcher:
                                 .lstrip("@"),
                             }
                         ]
-                        or channel_items[:1]
                     }
 
         items = channel_response.get("items", [])
@@ -111,14 +119,7 @@ class YouTubeFetcher:
         snippet = channel.get("snippet", {})
         statistics = channel.get("statistics", {})
         thumbnails = snippet.get("thumbnails", {})
-        thumbnail_url = next(
-            (
-                thumbnails[size]["url"]
-                for size in ("high", "medium", "default")
-                if size in thumbnails
-            ),
-            "",
-        )
+        thumbnail_url = best_thumbnail_url(thumbnails)
         snapshot = ChannelSnapshot(
             channel_id=channel["id"],
             title=snippet.get("title", "Unknown channel"),
@@ -157,14 +158,7 @@ class YouTubeFetcher:
                 if resource.get("kind") != "youtube#video":
                     continue
                 thumbnails = snippet.get("thumbnails", {})
-                thumbnail_url = next(
-                    (
-                        thumbnails[size]["url"]
-                        for size in ("high", "medium", "default")
-                        if size in thumbnails
-                    ),
-                    "",
-                )
+                thumbnail_url = best_thumbnail_url(thumbnails)
                 page_videos.append(
                     {
                         "video_id": resource["videoId"],

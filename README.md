@@ -87,9 +87,11 @@ TubeShield AI can compare public YouTube thumbnails using:
 - OCR headline and repeated-phrase comparisons
 - Side-by-side visual evidence in Streamlit
 
-Thumbnail images are downloaded once per unique public URL into
-`data/thumbnails/`. Invalid, missing and unavailable thumbnails are reported
-without fabricated results.
+Thumbnail images are downloaded once per unique public URL in each analysis
+run into `data/thumbnails/`. Downloads are restricted to HTTPS YouTube image
+CDN hosts and bounded by response size, dimensions, redirects and timeout.
+Invalid, missing and unavailable thumbnails are reported without fabricated
+results.
 
 Visual scores are descriptive evidence. They do not prove copied content,
 policy infringement or monetization outcome. Consistent channel branding can
@@ -103,10 +105,13 @@ requires a Tesseract executable on the host system. If Tesseract is unavailable,
 TubeShield AI continues image, color and composition analysis while clearly
 marking OCR text as unavailable.
 
+Thumbnail images are limited to 5 MB each and 20 megapixels. Streamlit upload
+requests are capped at 10 MB per file.
+
 ### Visual score interpretation
 
 - **Perceptual/difference hash:** structure and edge arrangement similarity
-- **Color:** dominant palette percentage similarity
+- **Color:** normalized 8-by-8-by-8 RGB histogram similarity; dominant colors are also listed
 - **Composition:** brightness, contrast, edge density and left/right/top/bottom balance
-- **OCR:** headline text sequence similarity
+- **OCR:** headline text sequence and normalized placement similarity
 - **Overall:** weighted visual evidence score, not a policy or copying determination

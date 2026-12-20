@@ -1,16 +1,23 @@
 """SQLite database setup and persistence helpers."""
 
-import sqlite3
 import json
+import sqlite3
 from pathlib import Path
 from typing import Iterable
+
+
+def _connect(database_path: Path) -> sqlite3.Connection:
+    """Open a database connection with relational integrity enabled."""
+    connection = sqlite3.connect(database_path)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
 
 
 def initialize_database(database_path: Path) -> None:
     """Create the database tables used by the application."""
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS channel_analyses (
@@ -74,18 +81,34 @@ def initialize_database(database_path: Path) -> None:
                 phash TEXT,
                 dhash TEXT,
                 dominant_colors TEXT,
+                color_histogram TEXT,
                 ocr_text TEXT,
+                ocr_placement_json TEXT,
+                composition_json TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(analysis_id, video_id),
                 FOREIGN KEY (analysis_id) REFERENCES channel_analyses(id)
             )
             """
         )
+        thumbnail_columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(thumbnail_metadata)")
+        }
+        for column_name in (
+            "color_histogram",
+            "ocr_placement_json",
+            "composition_json",
+        ):
+            if column_name not in thumbnail_columns:
+                connection.execute(
+                    f"ALTER TABLE thumbnail_metadata ADD COLUMN {column_name} TEXT"
+                )
 
 
 def create_analysis(database_path: Path, channel_url: str, channel_id: str | None) -> int:
     """Store a channel analysis request and return its database ID."""
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         cursor = connection.execute(
             """
             INSERT INTO channel_analyses (channel_url, channel_id, status)
@@ -98,7 +121,7 @@ def create_analysis(database_path: Path, channel_url: str, channel_id: str | Non
 
 def save_videos(database_path: Path, analysis_id: int, videos: Iterable[dict]) -> None:
     """Save fetched video metadata."""
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         connection.executemany(
             """
             INSERT INTO fetched_videos (
@@ -126,7 +149,7 @@ def save_videos(database_path: Path, analysis_id: int, videos: Iterable[dict]) -
 
 def save_analysis_result(database_path: Path, analysis_id: int, report: dict) -> None:
     """Persist one serializable content-analysis report for an analysis."""
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         connection.execute(
             """
             INSERT INTO analysis_results (analysis_id, result_json)
@@ -141,7 +164,7 @@ def save_analysis_result(database_path: Path, analysis_id: int, report: dict) ->
 
 def load_analysis_result(database_path: Path, analysis_id: int) -> dict | None:
     """Load a stored content-analysis report."""
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         row = connection.execute(
             "SELECT result_json FROM analysis_results WHERE analysis_id = ?",
             (analysis_id,),
@@ -155,15 +178,16 @@ def save_thumbnail_metadata(
     thumbnails: Iterable[dict],
 ) -> None:
     """Persist thumbnail fingerprints and OCR metadata for one analysis."""
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         connection.executemany(
             """
             INSERT INTO thumbnail_metadata (
                 analysis_id, video_id, title, source_url, cached_path,
                 image_sha256, width, height, phash, dhash,
-                dominant_colors, ocr_text
+                dominant_colors, color_histogram, ocr_text,
+                ocr_placement_json, composition_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(analysis_id, video_id) DO UPDATE SET
                 title = excluded.title,
                 source_url = excluded.source_url,
@@ -174,7 +198,10 @@ def save_thumbnail_metadata(
                 phash = excluded.phash,
                 dhash = excluded.dhash,
                 dominant_colors = excluded.dominant_colors,
+                color_histogram = excluded.color_histogram,
                 ocr_text = excluded.ocr_text,
+                ocr_placement_json = excluded.ocr_placement_json,
+                composition_json = excluded.composition_json,
                 created_at = CURRENT_TIMESTAMP
             """,
             [
@@ -190,7 +217,10 @@ def save_thumbnail_metadata(
                     thumbnail.get("phash"),
                     thumbnail.get("dhash"),
                     json.dumps(thumbnail.get("dominant_colors", [])),
+                    json.dumps(thumbnail.get("color_histogram", [])),
                     thumbnail.get("ocr_text", ""),
+                    json.dumps(thumbnail.get("ocr_placement", {})),
+                    json.dumps(thumbnail.get("composition", {})),
                 )
                 for thumbnail in thumbnails
             ],
@@ -203,7 +233,7 @@ def save_visual_analysis_result(
     report: dict,
 ) -> None:
     """Persist visual intelligence evidence in the existing analysis row."""
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         connection.execute(
             """
             INSERT INTO analysis_results (
@@ -222,7 +252,7 @@ def load_visual_analysis_result(
     analysis_id: int,
 ) -> dict | None:
     """Load a stored visual intelligence report."""
-    with sqlite3.connect(database_path) as connection:
+    with _connect(database_path) as connection:
         row = connection.execute(
             "SELECT visual_result_json FROM analysis_results WHERE analysis_id = ?",
             (analysis_id,),

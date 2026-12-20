@@ -5,9 +5,12 @@ from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
 import hashlib
 import io
+import math
 from pathlib import Path
 from typing import Iterable
 import re
+import warnings
+from urllib.parse import urljoin, urlsplit
 
 import numpy as np
 import requests
@@ -28,6 +31,12 @@ class ThumbnailDownloadError(RuntimeError):
     """Raised when a thumbnail cannot be downloaded or decoded."""
 
 
+MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
+MAX_THUMBNAIL_PIXELS = 20_000_000
+MAX_REDIRECTS = 3
+ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP"}
+
+
 @dataclass
 class ThumbnailAnalysis:
     video_id: str
@@ -40,6 +49,7 @@ class ThumbnailAnalysis:
     phash: str
     dhash: str
     dominant_colors: list[dict]
+    color_histogram: list[float]
     ocr_text: str
     ocr_placement: dict
     composition: dict
@@ -47,7 +57,9 @@ class ThumbnailAnalysis:
 
 @dataclass
 class VisualPair:
+    video_a_id: str
     video_a: str
+    video_b_id: str
     video_b: str
     overall_similarity: float
     perceptual_similarity: float
@@ -55,7 +67,110 @@ class VisualPair:
     color_similarity: float
     composition_similarity: float
     ocr_similarity: float
+    ocr_placement_similarity: float
     evidence: str
+
+
+def _validate_thumbnail_url(url: str) -> None:
+    """Only allow HTTPS URLs on YouTube's public image CDN domains."""
+    try:
+        parsed = urlsplit(url)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
+    except ValueError as exc:
+        raise ThumbnailDownloadError("Thumbnail URL is invalid.") from exc
+
+    allowed_host = (
+        hostname == "ytimg.com"
+        or hostname.endswith(".ytimg.com")
+        or hostname == "img.youtube.com"
+        or hostname == "ggpht.com"
+        or hostname.endswith(".ggpht.com")
+    )
+    if (
+        parsed.scheme != "https"
+        or not allowed_host
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, 443)
+    ):
+        raise ThumbnailDownloadError("Thumbnail URL is not on an allowed HTTPS image host.")
+
+
+def _read_bounded_image_response(url: str, timeout: float) -> tuple[bytes, str]:
+    """Follow a small number of safe redirects and enforce a response size limit."""
+    current_url = url
+    for _ in range(MAX_REDIRECTS + 1):
+        _validate_thumbnail_url(current_url)
+        try:
+            response = requests.get(
+                current_url,
+                timeout=(3.05, timeout),
+                stream=True,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise ThumbnailDownloadError("Thumbnail download failed.") from exc
+
+        try:
+            if response.status_code in {301, 302, 303, 307, 308}:
+                location = response.headers.get("Location")
+                if not location:
+                    raise ThumbnailDownloadError("Thumbnail redirect had no destination.")
+                current_url = urljoin(current_url, location)
+                continue
+
+            response.raise_for_status()
+            content_length = response.headers.get("Content-Length")
+            if content_length:
+                try:
+                    if int(content_length) > MAX_THUMBNAIL_BYTES:
+                        raise ThumbnailDownloadError("Thumbnail exceeds the 5 MB size limit.")
+                except ValueError as exc:
+                    raise ThumbnailDownloadError("Thumbnail response size is invalid.") from exc
+
+            chunks = []
+            total_bytes = 0
+            for chunk in response.iter_content(chunk_size=64 * 1024):
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > MAX_THUMBNAIL_BYTES:
+                    raise ThumbnailDownloadError("Thumbnail exceeds the 5 MB size limit.")
+                chunks.append(chunk)
+            return b"".join(chunks), current_url
+        except requests.RequestException as exc:
+            raise ThumbnailDownloadError("Thumbnail download failed.") from exc
+        finally:
+            response.close()
+
+    raise ThumbnailDownloadError("Thumbnail redirected too many times.")
+
+
+def _validate_image_bytes(content: bytes) -> str:
+    """Validate image format, payload size and decoded pixel count."""
+    if not content:
+        raise ThumbnailDownloadError("Thumbnail response was empty.")
+    if len(content) > MAX_THUMBNAIL_BYTES:
+        raise ThumbnailDownloadError("Thumbnail exceeds the 5 MB size limit.")
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(content)) as image:
+                image_format = image.format
+                if image_format not in ALLOWED_IMAGE_FORMATS:
+                    raise ThumbnailDownloadError("Thumbnail image format is not supported.")
+                if image.width * image.height > MAX_THUMBNAIL_PIXELS:
+                    raise ThumbnailDownloadError(
+                        "Thumbnail image dimensions exceed the safe limit."
+                    )
+                image.verify()
+                return image_format
+    except ThumbnailDownloadError:
+        raise
+    except Exception as exc:
+        raise ThumbnailDownloadError("Thumbnail is not a valid image.") from exc
 
 
 def download_thumbnail(
@@ -66,26 +181,20 @@ def download_thumbnail(
     """Download and validate a publicly accessible thumbnail image."""
     if not url:
         raise ThumbnailDownloadError("Thumbnail URL is missing.")
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError) as exc:
+        raise ThumbnailDownloadError("Thumbnail timeout must be a positive number.") from exc
+    if not math.isfinite(timeout) or timeout <= 0 or timeout > 30:
+        raise ThumbnailDownloadError("Thumbnail timeout must be between 0 and 30 seconds.")
 
     cache_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        response = requests.get(url, timeout=timeout, stream=True)
-        response.raise_for_status()
-        content = response.content
-    except requests.RequestException as exc:
-        raise ThumbnailDownloadError("Thumbnail download failed.") from exc
-
-    if not content:
-        raise ThumbnailDownloadError("Thumbnail response was empty.")
-
-    try:
-        with Image.open(io.BytesIO(content)) as image:
-            image.verify()
-    except Exception as exc:
-        raise ThumbnailDownloadError("Thumbnail is not a valid image.") from exc
+    content, _ = _read_bounded_image_response(url, timeout)
+    image_format = _validate_image_bytes(content)
 
     sha256 = hashlib.sha256(content).hexdigest()
-    cache_path = cache_dir / f"{sha256}.jpg"
+    extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}[image_format]
+    cache_path = cache_dir / f"{sha256}.{extension}"
     if not cache_path.exists():
         cache_path.write_bytes(content)
     return content, str(cache_path)
@@ -186,11 +295,13 @@ def analyze_image(
     cache_path: str,
 ) -> ThumbnailAnalysis:
     """Create explainable visual fingerprints for one thumbnail."""
+    _validate_image_bytes(image_bytes)
     sha256 = hashlib.sha256(image_bytes).hexdigest()
     with Image.open(io.BytesIO(image_bytes)) as opened:
         image = opened.convert("RGB")
         width, height = image.size
         dominant_colors = extract_dominant_colors(image)
+        color_histogram = extract_color_histogram(image)
         ocr_text, ocr_placement = extract_ocr(image)
 
         if imagehash is not None:
@@ -213,6 +324,7 @@ def analyze_image(
         phash=phash,
         dhash=dhash,
         dominant_colors=dominant_colors,
+        color_histogram=color_histogram,
         ocr_text=ocr_text,
         ocr_placement=ocr_placement,
         composition=composition,
@@ -226,9 +338,11 @@ def analyze_uploaded_thumbnail(
     cache_dir: Path,
 ) -> ThumbnailAnalysis:
     """Analyze a manually uploaded image and keep it in the local cache."""
+    image_format = _validate_image_bytes(image_bytes)
     sha256 = hashlib.sha256(image_bytes).hexdigest()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = cache_dir / f"{sha256}.jpg"
+    extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}[image_format]
+    cache_path = cache_dir / f"{sha256}.{extension}"
     if not cache_path.exists():
         cache_path.write_bytes(image_bytes)
     return analyze_image(
@@ -281,6 +395,20 @@ def _composition_features(image: Image.Image) -> dict:
     }
 
 
+def extract_color_histogram(image: Image.Image) -> list[float]:
+    """Build a normalized 8x8x8 RGB histogram for color comparisons."""
+    pixels = np.asarray(image.convert("RGB"), dtype=np.uint8).reshape(-1, 3)
+    histogram, _ = np.histogramdd(
+        pixels,
+        bins=(8, 8, 8),
+        range=((0, 256), (0, 256), (0, 256)),
+    )
+    total = histogram.sum()
+    if total:
+        histogram /= total
+    return histogram.flatten().round(6).tolist()
+
+
 def collect_and_analyze_thumbnails(
     videos: Iterable[dict],
     cache_dir: Path,
@@ -313,7 +441,7 @@ def collect_and_analyze_thumbnails(
                     cache_path,
                 )
             )
-        except ThumbnailDownloadError as exc:
+        except (ThumbnailDownloadError, OSError, ValueError) as exc:
             download_failures.append(
                 {
                     "video_title": title,
@@ -327,34 +455,26 @@ def collect_and_analyze_thumbnails(
 
 def hash_similarity(hash_a: str, hash_b: str) -> float:
     """Compare hexadecimal perceptual or difference hashes."""
-    if not hash_a or not hash_b:
+    if (
+        not hash_a
+        or not hash_b
+        or len(hash_a) != len(hash_b)
+        or not re.fullmatch(r"[0-9a-fA-F]+", hash_a)
+        or not re.fullmatch(r"[0-9a-fA-F]+", hash_b)
+    ):
         return 0.0
-    try:
-        if imagehash is not None:
-            distance = imagehash.hex_to_hash(hash_a) - imagehash.hex_to_hash(hash_b)
-            return round(max(0.0, 1 - distance / 64), 4)
-    except Exception:
-        pass
-
-    max_length = max(len(hash_a), len(hash_b))
-    if not max_length:
-        return 0.0
-    differing = sum(
-        char_a != char_b
-        for char_a, char_b in zip(hash_a.zfill(max_length), hash_b.zfill(max_length))
-    )
-    return round(1 - differing / max_length, 4)
+    differing_bits = (int(hash_a, 16) ^ int(hash_b, 16)).bit_count()
+    return round(1 - differing_bits / (len(hash_a) * 4), 4)
 
 
-def histogram_similarity(colors_a: list[dict], colors_b: list[dict]) -> float:
-    """Compare dominant palette percentages as a simple interpretable score."""
+def histogram_similarity(colors_a: list[float], colors_b: list[float]) -> float:
+    """Compare normalized fixed-bin RGB histograms using cosine similarity."""
     if not colors_a or not colors_b:
         return 0.0
-    palette_a = {item["hex"]: item["percentage"] for item in colors_a}
-    palette_b = {item["hex"]: item["percentage"] for item in colors_b}
-    keys = set(palette_a) | set(palette_b)
-    vector_a = np.array([palette_a.get(key, 0.0) for key in keys], dtype=float)
-    vector_b = np.array([palette_b.get(key, 0.0) for key in keys], dtype=float)
+    vector_a = np.asarray(colors_a, dtype=float)
+    vector_b = np.asarray(colors_b, dtype=float)
+    if vector_a.shape != vector_b.shape:
+        return 0.0
     norm_a = np.linalg.norm(vector_a)
     norm_b = np.linalg.norm(vector_b)
     if norm_a == 0 or norm_b == 0:
@@ -374,6 +494,8 @@ def composition_similarity(
         "left_right_balance",
         "top_bottom_balance",
     )
+    if not all(key in composition_a and key in composition_b for key in keys):
+        return 0.0
     vector_a = np.array([composition_a.get(key, 0.0) for key in keys], dtype=float)
     vector_b = np.array([composition_b.get(key, 0.0) for key in keys], dtype=float)
     distance = float(np.linalg.norm(vector_a - vector_b) / np.sqrt(len(keys)))
@@ -384,6 +506,18 @@ def ocr_similarity(text_a: str, text_b: str) -> float:
     if not text_a or not text_b:
         return 0.0
     return round(SequenceMatcher(None, text_a.lower(), text_b.lower()).ratio(), 4)
+
+
+def ocr_placement_similarity(placement_a: dict, placement_b: dict) -> float:
+    """Compare normalized OCR text centroids, when both are available."""
+    if not placement_a.get("available") or not placement_b.get("available"):
+        return 0.0
+    left_a, top_a = placement_a.get("left"), placement_a.get("top")
+    left_b, top_b = placement_b.get("left"), placement_b.get("top")
+    if None in (left_a, top_a, left_b, top_b):
+        return 0.0
+    distance = float(np.hypot(left_a - left_b, top_a - top_b))
+    return round(max(0.0, 1 - distance / np.sqrt(2)), 4)
 
 
 def repeated_ocr_phrases(records: Iterable[ThumbnailAnalysis]) -> list[dict]:
@@ -397,11 +531,15 @@ def repeated_ocr_phrases(records: Iterable[ThumbnailAnalysis]) -> list[dict]:
             if len(phrase) < 8 or phrase in seen:
                 continue
             seen.add(phrase)
-            findings.setdefault(phrase, set()).add(record.title)
+            findings.setdefault(phrase, {})[record.video_id] = record.title
     return [
-        {"phrase": phrase, "video_titles": sorted(titles)}
-        for phrase, titles in findings.items()
-        if len(titles) >= 2
+        {
+            "phrase": phrase,
+            "video_ids": sorted(video_titles),
+            "video_titles": sorted(video_titles.values()),
+        }
+        for phrase, video_titles in findings.items()
+        if len(video_titles) >= 2
     ][:10]
 
 
@@ -417,31 +555,51 @@ def analyze_visual_channel(
             perceptual = hash_similarity(record_a.phash, record_b.phash)
             difference = hash_similarity(record_a.dhash, record_b.dhash)
             color = histogram_similarity(
-                record_a.dominant_colors,
-                record_b.dominant_colors,
+                record_a.color_histogram,
+                record_b.color_histogram,
             )
             composition = composition_similarity(
                 record_a.composition,
                 record_b.composition,
             )
             ocr = ocr_similarity(record_a.ocr_text, record_b.ocr_text)
+            placement = ocr_placement_similarity(
+                record_a.ocr_placement,
+                record_b.ocr_placement,
+            )
+            components = [
+                (perceptual, 0.30),
+                (difference, 0.20),
+                (color, 0.20),
+                (composition, 0.15),
+            ]
+            if record_a.ocr_text and record_b.ocr_text:
+                components.append((ocr, 0.10))
+            if (
+                record_a.ocr_placement.get("available")
+                and record_b.ocr_placement.get("available")
+                and record_a.ocr_placement.get("left") is not None
+                and record_b.ocr_placement.get("left") is not None
+            ):
+                components.append((placement, 0.05))
+            total_weight = sum(weight for _, weight in components)
             overall = round(
-                0.35 * perceptual
-                + 0.25 * difference
-                + 0.20 * color
-                + 0.15 * composition
-                + 0.05 * ocr,
+                sum(score * weight for score, weight in components) / total_weight,
                 4,
             )
+            if record_a.image_sha256 == record_b.image_sha256:
+                overall = 1.0
             evidence = (
                 f"pHash={perceptual:.2f}; dHash={difference:.2f}; "
                 f"color={color:.2f}; composition={composition:.2f}; "
-                f"OCR={ocr:.2f}"
+                f"OCR={ocr:.2f}; OCR placement={placement:.2f}"
             )
             pairs.append(
                 asdict(
                     VisualPair(
+                        video_a_id=record_a.video_id,
                         video_a=record_a.title,
+                        video_b_id=record_b.video_id,
                         video_b=record_b.title,
                         overall_similarity=overall,
                         perceptual_similarity=perceptual,
@@ -449,6 +607,7 @@ def analyze_visual_channel(
                         color_similarity=color,
                         composition_similarity=composition,
                         ocr_similarity=ocr,
+                        ocr_placement_similarity=placement,
                         evidence=evidence,
                     )
                 )
@@ -469,21 +628,29 @@ def analyze_visual_channel(
         if root_left != root_right:
             parent[root_right] = root_left
 
-    record_by_title = {record.title: index for index, record in enumerate(records)}
     for pair in pairs:
         if pair["overall_similarity"] >= 0.78:
-            left = record_by_title[pair["video_a"]]
-            right = record_by_title[pair["video_b"]]
+            left = next(
+                index for index, record in enumerate(records)
+                if record.video_id == pair["video_a_id"]
+            )
+            right = next(
+                index for index, record in enumerate(records)
+                if record.video_id == pair["video_b_id"]
+            )
             union(left, right)
 
-    groups = {}
+    groups: dict[int, list[ThumbnailAnalysis]] = {}
     for index, record in enumerate(records):
         root = find(index)
-        groups.setdefault(root, []).append(record.title)
+        groups.setdefault(root, []).append(record)
     repeated_templates = [
-        titles
-        for titles in groups.values()
-        if len(titles) >= 2
+        {
+            "video_ids": [record.video_id for record in group],
+            "video_titles": [record.title for record in group],
+        }
+        for group in groups.values()
+        if len(group) >= 2
     ]
 
     dominant_colors = []
