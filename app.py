@@ -248,6 +248,16 @@ with st.container(border=True):
                 else:
                     st.info("No exact repeated ending phrase was found.")
 
+                st.markdown("**Opening-to-ending promise review**")
+                if content_report["ending_promise_resolution"]:
+                    st.dataframe(
+                        content_report["ending_promise_resolution"],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No transcript is available for opening-to-ending review.")
+
                 st.markdown("**Video-to-video comparison**")
                 if content_report["pairwise"]:
                     st.dataframe(

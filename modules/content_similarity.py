@@ -196,7 +196,10 @@ def repeated_phrases(
                 continue
             seen.add(phrase)
             by_phrase.setdefault(phrase, set()).add(profile.title)
-            excerpt_by_phrase.setdefault(phrase, clean_text(text)[:500])
+            excerpt_by_phrase.setdefault(
+                phrase,
+                _phrase_evidence(clean_text(text), phrase),
+            )
 
     findings = [
         {
@@ -209,6 +212,22 @@ def repeated_phrases(
         if len(titles) >= 2
     ]
     return sorted(findings, key=lambda finding: finding["video_count"], reverse=True)[:10]
+
+
+def _phrase_evidence(text: str, phrase: str) -> str:
+    """Extract a short excerpt centered on an actual repeated phrase."""
+    normalized = clean_text(text)
+    position = normalized.lower().find(phrase.lower())
+    if position < 0:
+        return normalized[:500]
+    start = max(0, position - 100)
+    end = min(len(normalized), position + len(phrase) + 140)
+    excerpt = normalized[start:end].strip()
+    if start > 0:
+        excerpt = "..." + excerpt
+    if end < len(normalized):
+        excerpt = excerpt + "..."
+    return excerpt
 
 
 def analyze_channel_content(
@@ -271,6 +290,22 @@ def analyze_channel_content(
     for profile in profiles:
         hook_types[profile.hook_type] = hook_types.get(profile.hook_type, 0) + 1
 
+    ending_promise_resolution = []
+    for profile in profiles:
+        overlap = tfidf_similarity(profile.hook_text, profile.ending_text)
+        ending_promise_resolution.append(
+            {
+                "video_title": profile.title,
+                "opening_excerpt": profile.hook_text[:300],
+                "ending_excerpt": profile.ending_text[:300],
+                "text_overlap_score": overlap,
+                "interpretation": (
+                    "Possible textual overlap; it does not prove that the "
+                    "opening promise was resolved."
+                ),
+            }
+        )
+
     recommendations = []
     if repeated_openings:
         recommendations.append(
@@ -301,6 +336,7 @@ def analyze_channel_content(
         "repeated_middle": repeated_middle,
         "repeated_endings": repeated_endings,
         "pairwise": pairwise,
+        "ending_promise_resolution": ending_promise_resolution,
         "recommendations": recommendations,
         "caution": (
             "Text similarity is descriptive evidence only. It does not prove "

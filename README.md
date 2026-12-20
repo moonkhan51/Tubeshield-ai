@@ -32,6 +32,7 @@ The dashboard displays:
 - Repeated middle passages
 - Repeated endings and calls to action
 - Video-to-video TF-IDF similarity scores
+- Opening-to-ending textual-overlap review
 - Evidence excerpts and improvement recommendations
 
 Similarity is descriptive and explainable. It is not proof of copied content,

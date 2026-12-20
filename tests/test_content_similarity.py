@@ -202,3 +202,62 @@ def test_profile_hook_classification_is_explainable():
     )
 
     assert profile.hook_type == "question"
+
+
+def test_repeated_phrase_evidence_is_centered_on_the_actual_phrase():
+    unique_phrase = "subscribe now and follow this exact step by step process"
+    repeated_text = (
+        "An introductory sentence that does not contain the repeated phrase. "
+        "The next sentence continues with background context. "
+        + unique_phrase
+        + ". This final sentence provides additional context."
+    )
+    report = analyze_channel_content(
+        [
+            {
+                "video_id": "1",
+                "title": "Video 1",
+                "segments": [
+                    TranscriptSegment(start=0.0, duration=5.0, text=repeated_text),
+                ],
+            },
+            {
+                "video_id": "2",
+                "title": "Video 2",
+                "segments": [
+                    TranscriptSegment(start=0.0, duration=5.0, text=repeated_text),
+                ],
+            },
+        ]
+    )
+
+    evidence = report["repeated_openings"][0]["evidence_excerpt"]
+    assert "subscribe now" in evidence
+
+
+def test_opening_ending_review_reports_textual_overlap_only():
+    report = analyze_channel_content(
+        [
+            {
+                "video_id": "1",
+                "title": "Video 1",
+                "segments": [
+                    TranscriptSegment(
+                        start=0.0,
+                        duration=5.0,
+                        text="Build a stronger tomato garden",
+                    ),
+                    TranscriptSegment(
+                        start=70.0,
+                        duration=5.0,
+                        text="Build a stronger tomato garden",
+                    ),
+                ],
+            }
+        ]
+    )
+
+    review = report["ending_promise_resolution"][0]
+    assert review["opening_excerpt"]
+    assert review["ending_excerpt"]
+    assert "does not prove" in review["interpretation"]

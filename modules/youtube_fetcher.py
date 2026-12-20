@@ -66,6 +66,40 @@ class YouTubeFetcher:
                 forUsername=lookup,
                 maxResults=1,
             ).execute()
+            if not channel_response.get("items"):
+                search_response = self.youtube.search().list(
+                    part="snippet",
+                    q=lookup,
+                    type="channel",
+                    maxResults=10,
+                ).execute()
+                channel_ids = [
+                    item["snippet"].get("channelId")
+                    for item in search_response.get("items", [])
+                    if item["snippet"].get("channelId")
+                ]
+                if channel_ids:
+                    candidates = self.youtube.channels().list(
+                        part="snippet,statistics,contentDetails",
+                        id=",".join(channel_ids),
+                        maxResults=10,
+                    ).execute()
+                    channel_items = candidates.get("items", [])
+                    lookup_key = lookup.lower().lstrip("@")
+                    channel_response = {
+                        "items": [
+                            item
+                            for item in channel_items
+                            if lookup_key
+                            in {
+                                item.get("snippet", {}).get("title", "").lower(),
+                                item.get("snippet", {}).get("customUrl", "")
+                                .lower()
+                                .lstrip("@"),
+                            }
+                        ]
+                        or channel_items[:1]
+                    }
 
         items = channel_response.get("items", [])
         if not items:
