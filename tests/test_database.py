@@ -79,3 +79,41 @@ def test_analysis_result_persistence(tmp_path):
 
     loaded = load_analysis_result(database_path, analysis_id)
     assert loaded["videos_analyzed"] == 3
+
+
+def test_initialize_database_migrates_existing_legacy_database(tmp_path):
+    database_path = tmp_path / "legacy.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE channel_analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_url TEXT NOT NULL,
+                channel_id TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO channel_analyses (channel_url, channel_id, status)
+            VALUES ('@legacy', 'UC123', 'fetched')
+            """
+        )
+
+    initialize_database(database_path)
+
+    with sqlite3.connect(database_path) as connection:
+        analysis = connection.execute(
+            "SELECT channel_url FROM channel_analyses"
+        ).fetchone()
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+
+    assert analysis == ("@legacy",)
+    assert {"channel_analyses", "fetched_videos", "analysis_results"} <= tables

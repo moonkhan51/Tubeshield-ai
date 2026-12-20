@@ -65,3 +65,13 @@ monetization policy infringement, or an audience-retention measurement.
    ```
 
 Do not commit `.env` or API keys.
+
+## Local database
+
+TubeShield AI stores runtime and cached analysis data in
+`data/tubeshield.db`. SQLite database files and SQLite sidecar files are
+generated locally and are intentionally excluded from Git.
+
+The application creates `data/tubeshield.db` automatically if it does not
+exist. Starting the app or calling `initialize_database` is safe for an
+existing database because table creation uses `CREATE TABLE IF NOT EXISTS`.
