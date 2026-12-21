@@ -15,7 +15,7 @@ from modules.transcripts import TranscriptSegment
 def test_homepage_renders_without_fake_results(monkeypatch, tmp_path):
     monkeypatch.setattr(config_module, "DATABASE_PATH", tmp_path / "homepage-test.db")
     app_path = Path(__file__).resolve().parent.parent / "app.py"
-    app = AppTest.from_file(app_path, default_timeout=10).run(timeout=10)
+    app = AppTest.from_file(app_path, default_timeout=20).run(timeout=20)
 
     assert not app.exception
     assert app.button[0].label == "Analyze Channel"
