@@ -61,6 +61,57 @@ def _format_compact_number(value: int | float | None) -> str:
     return f"{int(round(num)):,}"
 
 
+def _hero_signal_config(level: str, status: str) -> dict[str, str]:
+    """Return display label, colors, and advisory subtitle for the top signal banner."""
+    if level == "Elevated":
+        return {
+            "label": "HIGH RISK SIGNAL",
+            "badge": "ELEVATED",
+            "accent": "#ef4444",
+            "bg": "rgba(239, 68, 68, 0.12)",
+            "border": "rgba(239, 68, 68, 0.55)",
+            "subtitle": (
+                "Multiple strong risk, metadata, or policy cues were detected in "
+                "available evidence. Review the flagged items below carefully."
+            ),
+        }
+    if level == "Moderate":
+        return {
+            "label": "MODERATE RISK SIGNAL",
+            "badge": "MODERATE",
+            "accent": "#f59e0b",
+            "bg": "rgba(245, 158, 11, 0.12)",
+            "border": "rgba(245, 158, 11, 0.55)",
+            "subtitle": (
+                "Some pattern or policy review cues were detected in available "
+                "evidence. Inspect the affected videos below."
+            ),
+        }
+    if level == "Low" and status != "NOT ASSESSED":
+        return {
+            "label": "NO RISK DETECTED",
+            "badge": "LOW RISK",
+            "accent": "#22c55e",
+            "bg": "rgba(34, 197, 94, 0.12)",
+            "border": "rgba(34, 197, 94, 0.55)",
+            "subtitle": (
+                "No elevated repetition or policy-risk signal was detected in the "
+                "available evidence. Missing inputs remain NOT ASSESSED."
+            ),
+        }
+    return {
+        "label": "NOT ASSESSED",
+        "badge": "INSUFFICIENT DATA",
+        "accent": "#94a3b8",
+        "bg": "rgba(148, 163, 184, 0.12)",
+        "border": "rgba(148, 163, 184, 0.5)",
+        "subtitle": (
+            "Not enough transcript, metadata, or thumbnail data was available to "
+            "produce a channel signal."
+        ),
+    }
+
+
 st.markdown(
     """
     <style>
@@ -75,6 +126,44 @@ st.markdown(
             border: 1px dashed rgba(148, 163, 184, 0.55); border-radius: 14px;
             padding: 2rem 1.5rem; text-align: center;
             color: inherit; background: rgba(148, 163, 184, 0.08);
+        }
+        .signal-hero {
+            border-radius: 18px;
+            padding: 2rem 1.75rem;
+            text-align: center;
+            margin: 1.25rem 0 1rem 0;
+        }
+        .signal-badge {
+            display: inline-block;
+            padding: 0.28rem 0.85rem;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            margin-bottom: 0.75rem;
+        }
+        .signal-headline {
+            font-size: 2.6rem;
+            font-weight: 900;
+            letter-spacing: -0.02em;
+            line-height: 1.1;
+            margin: 0.15rem 0 0.65rem 0;
+        }
+        .signal-channel-meta {
+            font-size: 0.95rem;
+            opacity: 0.85;
+            margin-bottom: 0.6rem;
+        }
+        .signal-subtitle {
+            font-size: 1rem;
+            max-width: 720px;
+            margin: 0 auto 0.65rem auto;
+            opacity: 0.92;
+        }
+        .signal-disclaimer {
+            font-size: 0.8rem;
+            opacity: 0.7;
         }
         [data-testid="stMetricValue"] {
             font-size: 1.4rem;
@@ -133,15 +222,19 @@ with st.container(border=True):
                 )
                 st.caption(f"Technical detail: {type(exc).__name__}")
             else:
-                analysis_id = create_analysis(
-                    DATABASE_PATH,
-                    channel_reference,
-                    channel.channel_id,
-                )
-                save_videos(DATABASE_PATH, analysis_id, videos)
-                transcript_videos = []
-                missing_video_titles = []
-                with st.spinner("Checking public transcripts and comparing video sections..."):
+                with st.status(
+                    f"Analyzing {channel.title} ({len(videos)} videos)...",
+                    expanded=True,
+                ) as run_status:
+                    analysis_id = create_analysis(
+                        DATABASE_PATH,
+                        channel_reference,
+                        channel.channel_id,
+                    )
+                    save_videos(DATABASE_PATH, analysis_id, videos)
+                    transcript_videos = []
+                    missing_video_titles = []
+                    st.write("Checking public transcripts and comparing video sections...")
                     for video in videos:
                         try:
                             segments = fetch_public_transcript(video["video_id"])
@@ -156,13 +249,13 @@ with st.container(border=True):
                             }
                         )
 
-                content_report = analyze_channel_content(transcript_videos)
-                content_report["missing_transcripts"] = sorted(
-                    set(content_report["missing_transcripts"])
-                    | set(missing_video_titles)
-                )
+                    content_report = analyze_channel_content(transcript_videos)
+                    content_report["missing_transcripts"] = sorted(
+                        set(content_report["missing_transcripts"])
+                        | set(missing_video_titles)
+                    )
 
-                with st.spinner("Downloading public thumbnails and comparing visual patterns..."):
+                    st.write("Downloading public thumbnails and comparing visual patterns...")
                     visual_records, missing_thumbnails, download_failures = (
                         collect_and_analyze_thumbnails(
                             videos,
@@ -185,30 +278,36 @@ with st.container(border=True):
                         visual_report,
                     )
 
-                metadata_report = analyze_channel_metadata(videos, transcript_videos)
-                semantic_report = analyze_semantic_similarity(transcript_videos)
-                policy_report = analyze_policy_signals(
-                    videos,
-                    transcript_videos,
-                    metadata_report,
-                )
-                llm_policy_review = run_optional_llm_policy_review(
-                    videos,
-                    transcript_videos,
-                )
-                risk_report = analyze_channel_risk(
-                    content_report,
-                    visual_report,
-                    metadata_report=metadata_report,
-                    policy_report=policy_report,
-                    semantic_report=semantic_report,
-                )
-                content_report["metadata_intelligence"] = metadata_report
-                content_report["semantic_intelligence"] = semantic_report
-                content_report["policy_intelligence"] = policy_report
-                content_report["llm_policy_review"] = llm_policy_review
-                content_report["risk_intelligence"] = risk_report
-                save_analysis_result(DATABASE_PATH, analysis_id, content_report)
+                    st.write("Running metadata, semantic, policy & risk intelligence...")
+                    metadata_report = analyze_channel_metadata(videos, transcript_videos)
+                    semantic_report = analyze_semantic_similarity(transcript_videos)
+                    policy_report = analyze_policy_signals(
+                        videos,
+                        transcript_videos,
+                        metadata_report,
+                    )
+                    llm_policy_review = run_optional_llm_policy_review(
+                        videos,
+                        transcript_videos,
+                    )
+                    risk_report = analyze_channel_risk(
+                        content_report,
+                        visual_report,
+                        metadata_report=metadata_report,
+                        policy_report=policy_report,
+                        semantic_report=semantic_report,
+                    )
+                    content_report["metadata_intelligence"] = metadata_report
+                    content_report["semantic_intelligence"] = semantic_report
+                    content_report["policy_intelligence"] = policy_report
+                    content_report["llm_policy_review"] = llm_policy_review
+                    content_report["risk_intelligence"] = risk_report
+                    save_analysis_result(DATABASE_PATH, analysis_id, content_report)
+                    run_status.update(
+                        label=f"Analysis complete for {channel.title}",
+                        state="complete",
+                        expanded=False,
+                    )
 
                 channel_info = {
                     "channel_id": channel.channel_id,
@@ -262,27 +361,54 @@ if last_analysis:
     markdown_export = last_analysis["markdown_export"]
     json_export = last_analysis["json_export"]
 
-    st.success(f"Fetched public metadata for {channel_info['title']}")
+    st.success(f"Analysis complete for {channel_info['title']}")
+    signal = _hero_signal_config(
+        risk_report["summary"]["level"],
+        risk_report["summary"]["status"],
+    )
+    subs_str = _format_compact_number(channel_info.get("subscriber_count"))
+    views_str = _format_compact_number(channel_info.get("view_count"))
+    vids_str = _format_compact_number(channel_info.get("video_count"))
+    safe_title = (
+        str(channel_info.get("title") or "")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    st.markdown(
+        f"""
+        <div class="signal-hero" style="background:{signal['bg']};border:2px solid {signal['border']};">
+            <div class="signal-badge" style="background:{signal['accent']};color:#ffffff;">
+                SIGNAL INTELLIGENCE &middot; {signal['badge']}
+            </div>
+            <div class="signal-headline" style="color:{signal['accent']};">
+                {signal['label']}
+            </div>
+            <div class="signal-channel-meta">
+                <strong>{safe_title}</strong> &middot; {subs_str} subscribers &middot; {views_str} views &middot; {vids_str} videos
+            </div>
+            <div class="signal-subtitle">
+                {signal['subtitle']}
+            </div>
+            <div class="signal-disclaimer">
+                Advisory signal based on {len(videos)} analyzed videos (confidence: {risk_report['summary']['confidence']}). Not an official YouTube policy or monetization verdict.
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     left, middle, right = st.columns(3)
-    left.metric(
-        "Subscribers",
-        _format_compact_number(channel_info.get("subscriber_count")),
-    )
-    middle.metric(
-        "Channel views",
-        _format_compact_number(channel_info.get("view_count")),
-    )
-    right.metric(
-        "Public videos",
-        _format_compact_number(channel_info.get("video_count")),
-    )
+    left.metric("Subscribers", subs_str)
+    middle.metric("Channel views", views_str)
+    right.metric("Public videos", vids_str)
 
     st.write("**Channel ID:**", channel_info["channel_id"])
     if channel_info.get("description"):
         with st.expander("Channel description"):
             st.write(channel_info["description"])
 
-    st.write("")
+    st.divider()
     st.subheader("Channel Risk Intelligence")
     st.caption(
         "Qualitative evidence indicators only; similarity and keyword cues "

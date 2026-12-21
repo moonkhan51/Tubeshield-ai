@@ -106,6 +106,8 @@ def test_channel_flow_renders_visual_dashboard_without_network(monkeypatch, tmp_
     assert any(element.value == "YouTube Policy Signal Review" for element in app.subheader)
     assert any(element.value == "Metadata & Format Intelligence" for element in app.subheader)
     assert any(element.value == "Semantic & Template Similarity" for element in app.subheader)
+    assert any("SIGNAL INTELLIGENCE" in element.value for element in app.markdown)
+    assert any("NO RISK DETECTED" in element.value for element in app.markdown)
     assert any(element.label == "Thumbnails analyzed" for element in app.metric)
     persisted_report = load_analysis_result(config_module.DATABASE_PATH, 1)
     persisted_visual = load_visual_analysis_result(config_module.DATABASE_PATH, 1)
