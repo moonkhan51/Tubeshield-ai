@@ -1,68 +1,117 @@
-# TubeShield AI
+<div align="center">
 
-TubeShield AI is an open-source YouTube Channel Health and Monetization Policy Risk Analyzer.
+# 🛡️ TubeShield AI
 
-> Analysis is advisory and informational. TubeShield AI is not an official YouTube system and cannot predict YouTube's monetization, demonetization, strike, or enforcement decisions.
+### Open-Source YouTube Channel Health & Monetization Policy-Risk Analyzer
 
-## Capabilities (Milestones 1–7)
+[![Live App](https://img.shields.io/badge/Live%20App-tubeshield--ai.streamlit.app-ef4444?style=for-the-badge&logo=streamlit&logoColor=white)](https://tubeshield-ai.streamlit.app/)
+[![CI](https://github.com/moonkhan51/Tubeshield-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/moonkhan51/Tubeshield-ai/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Tests](https://img.shields.io/badge/Tests-97%20Passing-22c55e)](#testing--benchmarks)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-- **Channel & Video Metadata (official YouTube Data API v3):** handles, URLs, IDs, recent 1–50 videos, tags, categories, audio languages, ISO-8601 durations, caption flags, `madeForKids` status, and Shorts detection.
-- **Public & Manual Transcripts:** YouTube Transcript API with optional fallback language selection, timestamp-preserving VTT/SRT uploads, and pasted transcripts.
-- **Transcript Structure & Repetition:** hook/middle/ending splitting, exact repeated n-grams, TF-IDF cosine similarity, hook classification, and opening-to-ending overlap checks.
-- **Visual & Thumbnail Intelligence:** perceptual/difference hashes, dominant color palettes, RGB histograms, composition features, optional Tesseract OCR, and template clustering.
-- **Metadata, Format & Upload Cadence Intelligence:** title template/prefix similarity, sensationalism formatting cues, title-to-transcript mismatch cues, boilerplate descriptions, >15 hashtag warnings, keyword stuffing, external link density, tag hygiene, Shorts ratio, and 24-hour upload burst detection.
-- **Semantic & Template Similarity:** local LSA (character + word TF-IDF + `TruncatedSVD`) and rhetorical/structural template comparison to catch paraphrased scripts, speaking-rate uniformity cues, AI/template cliché density, and lexical diversity — plus optional `GEMINI_API_KEY` neural embeddings (`text-embedding-004`).
-- **YouTube Policy Knowledge & Signal Scanner:** dated, source-linked catalog of official YouTube policy URLs (`inauthentic_content`, `reused_content`, `spam_deceptive_practices`, `advertiser_friendly`, `community_guidelines`, `copyright_and_ai_disclosure`), deterministic rule scanning, and optional `GEMINI_API_KEY` contextual review (`gemini-2.5-flash`).
-- **Combined Channel Risk Engine:** unified qualitative indicator breakdown (Low / Moderate / Elevated / NOT ASSESSED), deterministic `evidence_id`s, correlated evidence grouping, visual-only safeguard, and `reused_content` explicitly marked `NOT ASSESSED` without external provenance.
-- **Report Export:** one-click Markdown and JSON downloads from the Streamlit dashboard.
-- **Evaluation Benchmark & CI:** synthetic channel-archetype benchmark suite (`tests/test_risk_benchmark.py`) and GitHub Actions workflow (`.github/workflows/ci.yml`).
+**Enter any YouTube handle, URL, or channel ID to run an evidence-linked pre-flight review across transcripts, paraphrased templates, metadata hygiene, thumbnail repetition, and official YouTube policy signals.**
 
-## Setup
+[🚀 Launch Live Web App](https://tubeshield-ai.streamlit.app/) · [📖 How It Works](#-what-tubeshield-ai-checks) · [⚙️ Local Setup](#-local-setup) · [🤝 Contributing](CONTRIBUTING.md)
 
-1. Activate the virtual environment:
+</div>
 
-   ```powershell
-   .\.venv\Scripts\Activate.ps1
-   ```
+---
 
-2. Install dependencies:
+> **Advisory Disclaimer:** TubeShield AI is an independent, informational pre-flight review tool for creators. It is **not** an official YouTube system, does **not** determine monetization eligibility, and **cannot** predict YouTube strikes, demonetization, or enforcement outcomes.
 
-   ```powershell
-   python -m pip install -r requirements.txt
-   ```
+---
 
-3. Copy the environment template and add your own YouTube API key (and optionally `GEMINI_API_KEY` for AI-assisted contextual policy review and neural embeddings):
+## ✨ Live Preview
 
-   ```powershell
-   Copy-Item .env.example .env
-   ```
+### Instant Signal Intelligence Banner
+Get a clear, color-coded signal (`NO RISK DETECTED`, `MODERATE RISK SIGNAL`, `HIGH RISK SIGNAL`, or `NOT ASSESSED`) right after analysis completes—backed by deterministic evidence IDs and transparent caveats.
 
-4. Start the application:
+<p align="center">
+  <img src="docs/signal-hero.png" alt="TubeShield AI Signal Intelligence Hero Banner" width="85%" />
+</p>
 
-   ```powershell
-   streamlit run app.py
-   ```
+### Multi-Dimension Channel Risk Dashboard
+Drill into Transcript Repetition, Semantic & Template Structure, Metadata Hygiene, Policy Signals, and Visual Thumbnails—then export a clean **Markdown** or **JSON** report in one click.
 
-5. Run tests:
+<p align="center">
+  <img src="docs/risk-dashboard.png" alt="TubeShield AI Channel Risk Intelligence Dashboard" width="85%" />
+</p>
 
-   ```powershell
-   python -m pytest -q
-   ```
+---
 
-Do not commit `.env` or API keys.
+## 🔍 What TubeShield AI Checks
 
-## Local database
+| Pillar | What It Analyzes | Key Signals |
+| :--- | :--- | :--- |
+| **📝 Transcript Structure** | Public captions (with language fallback) + manual `.vtt`/`.srt`/pasted transcripts | Repeated openings, middles & endings, exact n-grams, TF-IDF cosine similarity, hook classification |
+| **🧠 Semantic & Template Similarity** | Local char+word TF-IDF + `TruncatedSVD` LSA & rhetorical skeleton (optional Gemini embeddings) | Paraphrased/reworded faceless templates, speaking-rate uniformity (`CV < 0.18`), generic AI clichés, lexical diversity |
+| **🏷️ Metadata & Format Hygiene** | Titles, descriptions, tags, ISO-8601 durations, `madeForKids`, upload timestamps | Repeated title formulas, `>15` hashtags, keyword stuffing (excluding credits), non-attribution link spam, Shorts ratio, 24h upload bursts |
+| **📜 YouTube Policy Signals** | Official dated policy catalog (`inauthentic`, `reused`, `spam`, `advertiser-friendly`, `community`, `copyright/AI`) | Profanity density, scam/deceptive income cues, medical misinfo/harm cues, reupload disclaimers, optional Gemini contextual review |
+| **🖼️ Visual Thumbnail Intelligence** | Public thumbnails (bounded, SSRF-safe downloads) + Tesseract OCR | pHash/dHash structure, dominant colors, RGB histograms, composition balance, repeated templates & OCR text |
+| **📦 Combined Risk & Export** | Unified qualitative indicators without double-counting correlated pairs | Dimension breakdown, visual-only safeguard, `reused_content` honestly marked `NOT ASSESSED`, Markdown & JSON exports |
 
-TubeShield AI stores runtime and cached analysis data in `data/tubeshield.db` (excluded from Git). Initialization and additive migrations are idempotent via `CREATE TABLE IF NOT EXISTS` and `PRAGMA table_info` checks, covering `channel_analyses`, `fetched_videos` (including tags, duration, Shorts flag, `made_for_kids`, and category), `analysis_results`, and `thumbnail_metadata`.
+---
 
-## Limitations & Advisory Scope
+## 🚀 Try It Online (One-Tap Web App)
 
-- Similarity scores, pacing cues, and keyword matches are descriptive heuristics — not probabilities or enforcement predictions.
-- Raw video frames and audio tracks (footage reuse, stock-video slideshows, TTS waveforms) are **NOT ASSESSED**.
-- External source provenance and ownership are **NOT ASSESSED**, so reused-content status always remains `NOT ASSESSED`.
-- Official YouTube guidance can change; always review the linked sources and current review dates:
-  - [Channel monetization policies](https://support.google.com/youtube/answer/1311392?hl=en)
-  - [Spam, deceptive practices & scams](https://support.google.com/youtube/answer/2801973?hl=en)
-  - [Advertiser-friendly content guidelines](https://support.google.com/youtube/answer/6162278?hl=en)
+Visit **[https://tubeshield-ai.streamlit.app/](https://tubeshield-ai.streamlit.app/)**, paste any YouTube channel handle (e.g. `@kurzgesagt`, `@zackdfilms`) and click **Analyze Channel**—no installation or user API key required.
+
+---
+
+## ⚙️ Local Setup
+
+### Prerequisites
+- Python 3.11+
+- A free [YouTube Data API v3 key](https://console.cloud.google.com/apis/library/youtube.googleapis.com)
+- *(Optional)* [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) for reading text inside thumbnails (auto-detected on Windows & Linux)
+- *(Optional)* `GEMINI_API_KEY` for AI-assisted contextual policy review (`gemini-2.5-flash`) and neural embeddings (`text-embedding-004`)
+
+### Install & Run
+
+```powershell
+git clone https://github.com/moonkhan51/Tubeshield-ai.git
+cd Tubeshield-ai
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+# Add your YOUTUBE_API_KEY inside .env (never commit .env!)
+streamlit run app.py
+```
+
+The app opens at `http://localhost:8501` and stores local analysis history in `data/tubeshield.db` (automatically created and excluded from Git).
+
+---
+
+## 🧪 Testing & Benchmarks
+
+TubeShield AI includes **97 automated tests**, including a 5-archetype accuracy benchmark (`tests/test_risk_benchmark.py`) covering healthy original creators, mass-produced faceless templates, metadata spam, policy-risk channels, and insufficient-data edge cases.
+
+```powershell
+python -m pytest -q
+python -m pip check
+git diff --check
+```
+
+Every push and pull request is automatically verified by GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+
+---
+
+## ⚠️ Scope & Honest Limitations
+
+- **Heuristics, not verdicts:** Similarity scores, pacing uniformity, and keyword matches are review cues—never proof of a violation or a prediction of YouTube enforcement.
+- **No raw audio/video inspection:** Video footage reuse, stock-video slideshows, and raw audio TTS waveforms are **NOT ASSESSED**.
+- **Reused content:** External source provenance and transformation cannot be established from within-channel comparisons alone, so `reused_content` always remains **NOT ASSESSED**.
+- **Official YouTube Policy Sources** *(reviewed 2026-12-21)*:
+  - [Channel Monetization Policies (Inauthentic & Reused Content)](https://support.google.com/youtube/answer/1311392?hl=en)
+  - [Spam, Deceptive Practices & Scams](https://support.google.com/youtube/answer/2801973?hl=en)
+  - [Advertiser-Friendly Content Guidelines](https://support.google.com/youtube/answer/6162278?hl=en)
   - [Community Guidelines](https://support.google.com/youtube/answer/9288567?hl=en)
-  - [Altered or synthetic content disclosure](https://support.google.com/youtube/answer/14328491?hl=en)
+  - [Altered or Synthetic Content Disclosure](https://support.google.com/youtube/answer/14328491?hl=en)
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, branch rules, and our advisory-first engineering checklist.
