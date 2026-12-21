@@ -42,10 +42,30 @@ def initialize_database(database_path: Path) -> None:
                 view_count INTEGER,
                 like_count INTEGER,
                 comment_count INTEGER,
+                tags_json TEXT,
+                duration_seconds INTEGER,
+                is_short INTEGER,
+                made_for_kids INTEGER,
+                category_id TEXT,
                 FOREIGN KEY (analysis_id) REFERENCES channel_analyses(id)
             )
             """
         )
+        video_columns = {
+            row[1]
+            for row in connection.execute("PRAGMA table_info(fetched_videos)")
+        }
+        for column_name, column_type in (
+            ("tags_json", "TEXT"),
+            ("duration_seconds", "INTEGER"),
+            ("is_short", "INTEGER"),
+            ("made_for_kids", "INTEGER"),
+            ("category_id", "TEXT"),
+        ):
+            if column_name not in video_columns:
+                connection.execute(
+                    f"ALTER TABLE fetched_videos ADD COLUMN {column_name} {column_type}"
+                )
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS analysis_results (
@@ -126,9 +146,10 @@ def save_videos(database_path: Path, analysis_id: int, videos: Iterable[dict]) -
             """
             INSERT INTO fetched_videos (
                 analysis_id, video_id, title, description, published_at,
-                thumbnail_url, view_count, like_count, comment_count
+                thumbnail_url, view_count, like_count, comment_count,
+                tags_json, duration_seconds, is_short, made_for_kids, category_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -141,6 +162,13 @@ def save_videos(database_path: Path, analysis_id: int, videos: Iterable[dict]) -
                     video.get("view_count"),
                     video.get("like_count"),
                     video.get("comment_count"),
+                    json.dumps(video.get("tags", []), ensure_ascii=False),
+                    video.get("duration_seconds"),
+                    int(video["is_short"]) if video.get("is_short") is not None else None,
+                    int(video["made_for_kids"])
+                    if video.get("made_for_kids") is not None
+                    else None,
+                    video.get("category_id"),
                 )
                 for video in videos
             ],

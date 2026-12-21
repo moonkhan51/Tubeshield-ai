@@ -27,6 +27,32 @@ except ImportError:
     pytesseract = None
 
 
+def _configure_tesseract_command() -> None:
+    """Locate a Tesseract executable when it is installed but not on PATH."""
+    if pytesseract is None:
+        return
+    import os
+    import shutil
+
+    configured = os.getenv("TESSERACT_CMD", "").strip()
+    if configured and Path(configured).is_file():
+        pytesseract.pytesseract.tesseract_cmd = configured
+        return
+    if shutil.which("tesseract"):
+        return
+    for candidate in (
+        Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "Tesseract-OCR" / "tesseract.exe",
+        Path(os.getenv("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Tesseract-OCR" / "tesseract.exe",
+        Path(os.getenv("LOCALAPPDATA", "")) / "Programs" / "Tesseract-OCR" / "tesseract.exe",
+    ):
+        if candidate.is_file():
+            pytesseract.pytesseract.tesseract_cmd = str(candidate)
+            return
+
+
+_configure_tesseract_command()
+
+
 class ThumbnailDownloadError(RuntimeError):
     """Raised when a thumbnail cannot be downloaded or decoded."""
 

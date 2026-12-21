@@ -2,41 +2,20 @@
 
 TubeShield AI is an open-source YouTube Channel Health and Monetization Policy Risk Analyzer.
 
-> Analysis is informational and cannot predict YouTube's final monetization, demonetization, or enforcement decisions.
+> Analysis is advisory and informational. TubeShield AI is not an official YouTube system and cannot predict YouTube's monetization, demonetization, strike, or enforcement decisions.
 
-## Features in this development slice
+## Capabilities (Milestones 1–7)
 
-- Streamlit channel analysis interface
-- YouTube handle, channel URL, custom URL, and channel ID input
-- Official YouTube Data API v3 channel and recent-video metadata retrieval
-- Public transcript collection through the YouTube Transcript API
-- Uploaded and pasted transcript support
-- Hook, middle, and ending transcript section comparison
-- Exact repeated-phrase, N-gram, TF-IDF, and pairwise similarity analysis
-- Evidence excerpts and explainable originality recommendations
-- SQLite persistence of channel metadata and content-analysis reports
-- SQLite storage foundation
-- Pytest coverage
-
-## Milestone 2: transcript structure analysis
-
-TubeShield AI compares available transcript text between videos. Timestamped
-transcripts use the first and final 30 seconds. Untimestamped transcripts use
-clearly labeled proportional estimates.
-
-The dashboard displays:
-
-- Number of videos with usable transcripts
-- Missing transcripts
-- Hook types and repeated openings
-- Repeated middle passages
-- Repeated endings and calls to action
-- Video-to-video TF-IDF similarity scores
-- Opening-to-ending textual-overlap review
-- Evidence excerpts and improvement recommendations
-
-Similarity is descriptive and explainable. It is not proof of copied content,
-monetization policy infringement, or an audience-retention measurement.
+- **Channel & Video Metadata (official YouTube Data API v3):** handles, URLs, IDs, recent 1–50 videos, tags, categories, audio languages, ISO-8601 durations, caption flags, `madeForKids` status, and Shorts detection.
+- **Public & Manual Transcripts:** YouTube Transcript API with optional fallback language selection, timestamp-preserving VTT/SRT uploads, and pasted transcripts.
+- **Transcript Structure & Repetition:** hook/middle/ending splitting, exact repeated n-grams, TF-IDF cosine similarity, hook classification, and opening-to-ending overlap checks.
+- **Visual & Thumbnail Intelligence:** perceptual/difference hashes, dominant color palettes, RGB histograms, composition features, optional Tesseract OCR, and template clustering.
+- **Metadata, Format & Upload Cadence Intelligence:** title template/prefix similarity, sensationalism formatting cues, title-to-transcript mismatch cues, boilerplate descriptions, >15 hashtag warnings, keyword stuffing, external link density, tag hygiene, Shorts ratio, and 24-hour upload burst detection.
+- **Semantic & Template Similarity:** local LSA (character + word TF-IDF + `TruncatedSVD`) and rhetorical/structural template comparison to catch paraphrased scripts, speaking-rate uniformity cues, AI/template cliché density, and lexical diversity — plus optional `GEMINI_API_KEY` neural embeddings (`text-embedding-004`).
+- **YouTube Policy Knowledge & Signal Scanner:** dated, source-linked catalog of official YouTube policy URLs (`inauthentic_content`, `reused_content`, `spam_deceptive_practices`, `advertiser_friendly`, `community_guidelines`, `copyright_and_ai_disclosure`), deterministic rule scanning, and optional `GEMINI_API_KEY` contextual review (`gemini-2.5-flash`).
+- **Combined Channel Risk Engine:** unified qualitative indicator breakdown (Low / Moderate / Elevated / NOT ASSESSED), deterministic `evidence_id`s, correlated evidence grouping, visual-only safeguard, and `reused_content` explicitly marked `NOT ASSESSED` without external provenance.
+- **Report Export:** one-click Markdown and JSON downloads from the Streamlit dashboard.
+- **Evaluation Benchmark & CI:** synthetic channel-archetype benchmark suite (`tests/test_risk_benchmark.py`) and GitHub Actions workflow (`.github/workflows/ci.yml`).
 
 ## Setup
 
@@ -52,7 +31,7 @@ monetization policy infringement, or an audience-retention measurement.
    python -m pip install -r requirements.txt
    ```
 
-3. Copy the environment template and add your own YouTube API key:
+3. Copy the environment template and add your own YouTube API key (and optionally `GEMINI_API_KEY` for AI-assisted contextual policy review and neural embeddings):
 
    ```powershell
    Copy-Item .env.example .env
@@ -64,54 +43,26 @@ monetization policy infringement, or an audience-retention measurement.
    streamlit run app.py
    ```
 
+5. Run tests:
+
+   ```powershell
+   python -m pytest -q
+   ```
+
 Do not commit `.env` or API keys.
 
 ## Local database
 
-TubeShield AI stores runtime and cached analysis data in
-`data/tubeshield.db`. SQLite database files and SQLite sidecar files are
-generated locally and are intentionally excluded from Git.
+TubeShield AI stores runtime and cached analysis data in `data/tubeshield.db` (excluded from Git). Initialization and additive migrations are idempotent via `CREATE TABLE IF NOT EXISTS` and `PRAGMA table_info` checks, covering `channel_analyses`, `fetched_videos` (including tags, duration, Shorts flag, `made_for_kids`, and category), `analysis_results`, and `thumbnail_metadata`.
 
-The application creates `data/tubeshield.db` automatically if it does not
-exist. Starting the app or calling `initialize_database` is safe for an
-existing database because table creation uses `CREATE TABLE IF NOT EXISTS`.
+## Limitations & Advisory Scope
 
-## Milestone 3: visual and thumbnail intelligence
-
-TubeShield AI can compare public YouTube thumbnails using:
-
-- Perceptual and difference hashes
-- Dominant color palette comparisons
-- Brightness, contrast, edge-density and composition features
-- OCR text extraction when Tesseract is available
-- OCR headline and repeated-phrase comparisons
-- Side-by-side visual evidence in Streamlit
-
-Thumbnail images are downloaded once per unique public URL in each analysis
-run into `data/thumbnails/`. Downloads are restricted to HTTPS YouTube image
-CDN hosts and bounded by response size, dimensions, redirects and timeout.
-Invalid, missing and unavailable thumbnails are reported without fabricated
-results.
-
-Visual scores are descriptive evidence. They do not prove copied content,
-policy infringement or monetization outcome. Consistent channel branding can
-produce similar scores and should be reviewed separately from repeated
-production templates.
-
-### OCR setup
-
-Python package dependencies are included in `requirements.txt`. OCR additionally
-requires a Tesseract executable on the host system. If Tesseract is unavailable,
-TubeShield AI continues image, color and composition analysis while clearly
-marking OCR text as unavailable.
-
-Thumbnail images are limited to 5 MB each and 20 megapixels. Streamlit upload
-requests are capped at 10 MB per file.
-
-### Visual score interpretation
-
-- **Perceptual/difference hash:** structure and edge arrangement similarity
-- **Color:** normalized 8-by-8-by-8 RGB histogram similarity; dominant colors are also listed
-- **Composition:** brightness, contrast, edge density and left/right/top/bottom balance
-- **OCR:** headline text sequence and normalized placement similarity
-- **Overall:** weighted visual evidence score, not a policy or copying determination
+- Similarity scores, pacing cues, and keyword matches are descriptive heuristics — not probabilities or enforcement predictions.
+- Raw video frames and audio tracks (footage reuse, stock-video slideshows, TTS waveforms) are **NOT ASSESSED**.
+- External source provenance and ownership are **NOT ASSESSED**, so reused-content status always remains `NOT ASSESSED`.
+- Official YouTube guidance can change; always review the linked sources and current review dates:
+  - [Channel monetization policies](https://support.google.com/youtube/answer/1311392?hl=en)
+  - [Spam, deceptive practices & scams](https://support.google.com/youtube/answer/2801973?hl=en)
+  - [Advertiser-friendly content guidelines](https://support.google.com/youtube/answer/6162278?hl=en)
+  - [Community Guidelines](https://support.google.com/youtube/answer/9288567?hl=en)
+  - [Altered or synthetic content disclosure](https://support.google.com/youtube/answer/14328491?hl=en)

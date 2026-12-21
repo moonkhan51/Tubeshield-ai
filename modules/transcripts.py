@@ -17,7 +17,8 @@ class TranscriptUnavailableError(RuntimeError):
 
 def fetch_public_transcript(
     video_id: str,
-    languages: tuple[str, ...] = ("en",),
+    languages: tuple[str, ...] = ("en", "en-US", "en-GB", "en-CA", "en-AU"),
+    allow_fallback_language: bool = True,
 ) -> list[TranscriptSegment]:
     """Fetch a public transcript while preserving segment timestamps."""
     try:
@@ -25,18 +26,55 @@ def fetch_public_transcript(
     except ImportError as exc:
         raise TranscriptUnavailableError("Transcript support is not installed.") from exc
 
+    fetched = None
+    primary_exc: Exception | None = None
     try:
         api = YouTubeTranscriptApi()
         fetched = api.fetch(video_id, languages=list(languages))
     except AttributeError:
-        fetched = YouTubeTranscriptApi().get_transcript(
-            video_id,
-            languages=list(languages),
-        )
+        try:
+            fetched = YouTubeTranscriptApi().get_transcript(
+                video_id,
+                languages=list(languages),
+            )
+        except Exception as exc:
+            primary_exc = exc
     except Exception as exc:
+        primary_exc = exc
+
+    if fetched is None and allow_fallback_language:
+        try:
+            api = YouTubeTranscriptApi()
+            if hasattr(api, "list"):
+                transcript_list = list(api.list(video_id))
+            else:
+                transcript_list = list(YouTubeTranscriptApi.list_transcripts(video_id))
+            if transcript_list:
+                preferred_prefixes = tuple(lang.lower().split("-")[0] for lang in languages)
+                selected = next(
+                    (
+                        t
+                        for t in transcript_list
+                        if str(getattr(t, "language_code", "")).lower().startswith(preferred_prefixes)
+                        and not getattr(t, "is_generated", False)
+                    ),
+                    None,
+                ) or next(
+                    (
+                        t
+                        for t in transcript_list
+                        if str(getattr(t, "language_code", "")).lower().startswith(preferred_prefixes)
+                    ),
+                    transcript_list[0],
+                )
+                fetched = selected.fetch()
+        except Exception:
+            fetched = None
+
+    if fetched is None:
         raise TranscriptUnavailableError(
             "No public transcript is available for this video, or access is restricted."
-        ) from exc
+        ) from primary_exc
 
     segments = []
     for item in fetched:

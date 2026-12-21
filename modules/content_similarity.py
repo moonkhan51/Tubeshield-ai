@@ -34,6 +34,12 @@ class PairComparison:
     hook_excerpt_b: str
     ending_excerpt_a: str
     ending_excerpt_b: str
+    video_a_id: str
+    video_b_id: str
+    middle_excerpt_a: str
+    middle_excerpt_b: str
+    full_excerpt_a: str
+    full_excerpt_b: str
 
 
 def clean_text(text: str) -> str:
@@ -183,19 +189,23 @@ def repeated_phrases(
     n: int = 5,
 ) -> list[dict]:
     """Find exact repeated phrases across at least two videos."""
-    by_phrase: dict[str, set[str]] = {}
+    by_phrase: dict[str, dict[str, dict[str, str]]] = {}
     excerpt_by_phrase: dict[str, str] = {}
 
-    for profile in profiles:
+    for profile_index, profile in enumerate(profiles):
         text = getattr(profile, section)
         words = re.findall(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)?", clean_text(text).lower())
         seen = set()
+        profile_key = profile.video_id or f"profile-{profile_index}"
         for index in range(len(words) - n + 1):
             phrase = " ".join(words[index:index + n])
             if len(phrase) < 20 or phrase in seen:
                 continue
             seen.add(phrase)
-            by_phrase.setdefault(phrase, set()).add(profile.title)
+            by_phrase.setdefault(phrase, {})[profile_key] = {
+                "video_id": profile.video_id,
+                "video_title": profile.title,
+            }
             excerpt_by_phrase.setdefault(
                 phrase,
                 _phrase_evidence(clean_text(text), phrase),
@@ -204,12 +214,21 @@ def repeated_phrases(
     findings = [
         {
             "phrase": phrase,
-            "video_titles": sorted(titles),
-            "video_count": len(titles),
+            "video_ids": sorted(
+                {
+                    item["video_id"]
+                    for item in profiles_by_key.values()
+                    if item["video_id"]
+                }
+            ),
+            "video_titles": sorted(
+                {item["video_title"] for item in profiles_by_key.values()}
+            ),
+            "video_count": len(profiles_by_key),
             "evidence_excerpt": excerpt_by_phrase[phrase],
         }
-        for phrase, titles in by_phrase.items()
-        if len(titles) >= 2
+        for phrase, profiles_by_key in by_phrase.items()
+        if len(profiles_by_key) >= 2
     ]
     return sorted(findings, key=lambda finding: finding["video_count"], reverse=True)[:10]
 
@@ -279,6 +298,12 @@ def analyze_channel_content(
                         hook_excerpt_b=profile_b.hook_text[:300],
                         ending_excerpt_a=profile_a.ending_text[:300],
                         ending_excerpt_b=profile_b.ending_text[:300],
+                        video_a_id=profile_a.video_id,
+                        video_b_id=profile_b.video_id,
+                        middle_excerpt_a=profile_a.middle_text[:300],
+                        middle_excerpt_b=profile_b.middle_text[:300],
+                        full_excerpt_a=profile_a.full_text[:300],
+                        full_excerpt_b=profile_b.full_text[:300],
                     )
                 )
             )
