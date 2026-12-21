@@ -115,3 +115,45 @@ requests are capped at 10 MB per file.
 - **Composition:** brightness, contrast, edge density and left/right/top/bottom balance
 - **OCR:** headline text sequence and normalized placement similarity
 - **Overall:** weighted visual evidence score, not a policy or copying determination
+
+## Milestone 4: channel risk intelligence
+
+The channel-level risk report combines the existing transcript and thumbnail
+reports. It adds evidence-linked context without changing the existing SQLite
+schema or replacing either analysis report.
+
+### Evidence considered
+
+- Repeated exact transcript phrases in openings, middle sections, or endings
+- Pairwise hook, middle, ending, and full-transcript similarity, with short
+  excerpts and video IDs when available
+- Thumbnail-pair similarity and repeated OCR phrases from the visual report
+- Shared transcript vocabulary as topic context when no repeated passage or
+  high section match was found
+
+Evidence from multiple measurements of the same transcript passage or
+thumbnail pair is grouped as correlated evidence; the measurements are not
+counted as independent findings. Shared topics are shown as context, not as
+evidence that content was copied. Missing or insufficient input is labeled
+**NOT ASSESSED**, separately from **NO ISSUE DETECTED IN AVAILABLE EVIDENCE**.
+
+### Indicator interpretation
+
+Indicators are qualitative review cues, not probabilities of demonetization or
+policy violations. Repeated substantive middle passages can raise the
+transcript indicator; repeated openings and endings are treated as contextual
+unless substantive overlap is also present. The visual indicator describes
+thumbnail patterns and does not by itself raise the overall channel indicator.
+Consistent branding and recurring formats can produce similarity findings and
+are not problems by themselves. Recommendations are generated from observed
+evidence and link back to its evidence IDs.
+
+The reused-content assessment is always **NOT ASSESSED** in this milestone:
+within-channel similarity cannot establish external source provenance,
+ownership, or the creator's commentary and transformation. The report does not
+determine whether content is inauthentic, mass-produced, eligible for
+monetization, or in violation of YouTube policy. It also cannot assess viewer
+value or audience retention from transcript and thumbnail data.
+
+For official guidance, see [YouTube channel monetization policies](https://support.google.com/youtube/answer/1311392?hl=en).
+YouTube policies may change; consult the current official source for decisions.

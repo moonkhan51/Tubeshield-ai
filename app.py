@@ -15,6 +15,7 @@ from modules.database import (
     save_visual_analysis_result,
 )
 from modules.content_similarity import analyze_channel_content
+from modules.risk_intelligence import analyze_channel_risk
 from modules.transcripts import (
     TranscriptSegment,
     TranscriptUnavailableError,
@@ -310,6 +311,120 @@ with st.container(border=True):
                         analysis_id,
                         visual_report,
                     )
+
+                risk_report = analyze_channel_risk(content_report, visual_report)
+                content_report["risk_intelligence"] = risk_report
+                save_analysis_result(DATABASE_PATH, analysis_id, content_report)
+
+                st.subheader("Channel Risk Intelligence")
+                st.caption(
+                    "Qualitative evidence indicators only; similarity does not prove "
+                    "a policy violation or predict a YouTube decision."
+                )
+                risk_overview = st.columns(3)
+                risk_overview[0].metric(
+                    "Overall indicator",
+                    risk_report["summary"]["level"],
+                )
+                risk_overview[1].metric(
+                    "Transcript indicator",
+                    risk_report["indicators"]["transcript"]["level"],
+                )
+                risk_overview[2].metric(
+                    "Visual indicator",
+                    risk_report["indicators"]["visual"]["level"],
+                )
+                st.write(risk_report["summary"]["text"])
+                st.write(
+                    "**Transcript assessment:** "
+                    + risk_report["indicators"]["transcript"]["status"]
+                )
+                st.caption(risk_report["indicators"]["transcript"]["summary"])
+                st.write(
+                    "**Visual assessment:** "
+                    + risk_report["indicators"]["visual"]["status"]
+                )
+                st.caption(risk_report["indicators"]["visual"]["summary"])
+                st.info(
+                    "**Reused-content assessment: NOT ASSESSED.** "
+                    + risk_report["reused_content"]["reason"]
+                )
+                st.caption(
+                    risk_report["branding_and_recurring_formats"]["interpretation"]
+                )
+
+                if risk_report["evidence"]:
+                    st.markdown("**Evidence and affected videos**")
+                    for evidence in risk_report["evidence"]:
+                        title = evidence["type"].replace("_", " ").title()
+                        with st.expander(
+                            f"{evidence['category'].title()}: {title} "
+                            f"({evidence['evidence_id']})"
+                        ):
+                            affected_titles = evidence["video_titles"]
+                            if affected_titles:
+                                st.write("Affected videos: " + ", ".join(affected_titles))
+                            if evidence["video_ids"]:
+                                st.code(", ".join(evidence["video_ids"]))
+                            if evidence.get("phrase"):
+                                st.text("Repeated text: " + evidence["phrase"])
+                            for excerpt in evidence["excerpts"]:
+                                label = excerpt.get("video_title") or excerpt.get("section")
+                                st.text(f"{label}: {excerpt['text']}")
+                            if evidence["similarity_metrics"]:
+                                st.json(evidence["similarity_metrics"])
+                            if evidence.get("pairwise_metrics"):
+                                st.json(evidence["pairwise_metrics"])
+                            if evidence.get("repeated_ocr_phrases"):
+                                st.write(
+                                    "Repeated thumbnail text: "
+                                    + ", ".join(evidence["repeated_ocr_phrases"])
+                                )
+                            st.caption(
+                                f"Confidence: {evidence['confidence']}. "
+                                + evidence["why_it_matters"]
+                            )
+                else:
+                    st.info(
+                        "No repetitive-content finding was detected in available "
+                        "evidence; missing inputs remain NOT ASSESSED."
+                    )
+
+                if risk_report["shared_topic_context"]:
+                    with st.expander("Similar topics without repeated-passage findings"):
+                        for item in risk_report["shared_topic_context"]:
+                            st.write(
+                                "Topic/vocabulary context: "
+                                + ", ".join(item["video_titles"])
+                            )
+                            st.caption(item["interpretation"])
+                            for excerpt in item["excerpts"]:
+                                st.text(
+                                    f"{excerpt.get('video_title') or excerpt['section']}: "
+                                    f"{excerpt['text']}"
+                                )
+
+                if risk_report["recommendations"]:
+                    st.markdown("**Evidence-linked recommendations**")
+                    for recommendation in risk_report["recommendations"]:
+                        st.write(
+                            f"- {recommendation['text']} "
+                            f"(evidence: {', '.join(recommendation['evidence_ids'])})"
+                        )
+
+                with st.expander("Assessment coverage and limitations"):
+                    st.write(
+                        "Transcripts: "
+                        + risk_report["coverage"]["transcripts"]["status"]
+                        + f" ({risk_report['coverage']['transcripts']['videos_analyzed']} analyzed)"
+                    )
+                    st.write(
+                        "Thumbnails: "
+                        + risk_report["coverage"]["visual"]["status"]
+                        + f" ({risk_report['coverage']['visual']['thumbnails_analyzed']} analyzed)"
+                    )
+                    for limitation in risk_report["limitations"]:
+                        st.write("- " + limitation)
 
                 visual_left, visual_middle, visual_right = st.columns(3)
                 visual_left.metric(
