@@ -1,7 +1,6 @@
 """Evidence-linked, qualitative channel-level repetition intelligence."""
 
 from hashlib import sha256
-from itertools import combinations
 import math
 import re
 
@@ -82,6 +81,7 @@ def _repeated_phrase_evidence(report: dict) -> list[dict]:
                     "phrase": phrase,
                     "excerpts": [],
                     "similarity_metrics": {},
+                    "pairwise_metrics": [],
                     "correlated_signals": ["exact_ngram"],
                     "confidence": "Moderate" if section == "middle" else "Low",
                     "why_it_matters": "",
@@ -169,7 +169,41 @@ def _pairwise_transcript_evidence(report: dict, evidence: list[dict]) -> tuple[l
             )
             excerpts = _pair_excerpts(pair, measured_sections)
             if matching_phrase:
-                matching_phrase["similarity_metrics"].update(metrics)
+                pair_metric = {
+                    "video_ids": [
+                        video_id
+                        for video_id in (
+                            str(pair.get("video_a_id") or ""),
+                            str(pair.get("video_b_id") or ""),
+                        )
+                        if video_id
+                    ],
+                    "video_titles": [
+                        title
+                        for title in (
+                            str(pair.get("video_a") or ""),
+                            str(pair.get("video_b") or ""),
+                        )
+                        if title
+                    ],
+                    "videos": [
+                        {
+                            "video_id": str(pair.get("video_a_id") or ""),
+                            "title": str(pair.get("video_a") or ""),
+                        },
+                        {
+                            "video_id": str(pair.get("video_b_id") or ""),
+                            "title": str(pair.get("video_b") or ""),
+                        },
+                    ],
+                    "metrics": metrics,
+                    "excerpts": excerpts,
+                }
+                matching_phrase["pairwise_metrics"].append(pair_metric)
+                if len(matching_phrase["pairwise_metrics"]) == 1:
+                    matching_phrase["similarity_metrics"] = metrics
+                else:
+                    matching_phrase["similarity_metrics"] = {}
                 signal = "tfidf_section_similarity"
                 if signal not in matching_phrase["correlated_signals"]:
                     matching_phrase["correlated_signals"].append(signal)
@@ -268,14 +302,15 @@ def _pair_excerpts(pair: dict, sections) -> list[dict]:
         label, field_a, field_b = section_fields.get(section, ("", "", ""))
         if not label:
             continue
-        for title_key, field in (
-            ("video_a", field_a),
-            ("video_b", field_b),
+        for title_key, id_key, field in (
+            ("video_a", "video_a_id", field_a),
+            ("video_b", "video_b_id", field_b),
         ):
             text = str(pair.get(field) or "").strip()
             if text:
                 results.append(
                     {
+                        "video_id": str(pair.get(id_key) or ""),
                         "video_title": str(pair.get(title_key) or ""),
                         "section": label,
                         "text": text,
@@ -571,8 +606,8 @@ def _visual_evidence(report: dict) -> list[dict]:
     return evidence
 
 
-def _middle_pair_count(evidence: list[dict]) -> int:
-    pairs = set()
+def _middle_finding_count(evidence: list[dict]) -> int:
+    finding_ids = set()
     for item in evidence:
         if (
             item["category"] != "transcript"
@@ -580,17 +615,15 @@ def _middle_pair_count(evidence: list[dict]) -> int:
             or item["type"] != "repeated_phrase"
         ):
             continue
-        ids, titles, _ = _references(item.get("video_ids"), item.get("video_titles"))
-        refs = ids if len(ids) >= 2 else titles
-        pairs.update(tuple(sorted(pair)) for pair in combinations(refs, 2))
-    return len(pairs)
+        finding_ids.add(item["evidence_id"])
+    return len(finding_ids)
 
 
 def _transcript_level(evidence: list[dict]) -> str:
-    middle_pairs = _middle_pair_count(evidence)
-    if middle_pairs >= 3:
+    middle_findings = _middle_finding_count(evidence)
+    if middle_findings >= 3:
         return "Elevated"
-    if middle_pairs:
+    if middle_findings:
         return "Moderate"
 
     structured_pairs = {

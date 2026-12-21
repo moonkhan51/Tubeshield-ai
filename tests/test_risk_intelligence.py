@@ -69,7 +69,7 @@ def test_repeated_endings_are_contextualized_as_possible_sign_offs():
     assert risk["indicators"]["transcript"]["level"] == "Low"
 
 
-def test_repeated_middle_passages_across_video_pairs_raise_transcript_indicator():
+def test_one_repeated_middle_finding_across_three_videos_is_not_counted_per_pair():
     finding = {
         "phrase": "The repeated explanation gives the same instructions",
         "video_ids": ["video-a", "video-b", "video-c"],
@@ -83,10 +83,33 @@ def test_repeated_middle_passages_across_video_pairs_raise_transcript_indicator(
 
     assert len(risk["evidence"]) == 1
     assert risk["evidence"][0]["sections"] == ["middle"]
-    assert risk["indicators"]["transcript"]["level"] == "Elevated"
+    assert risk["indicators"]["transcript"]["level"] == "Moderate"
     assert risk["recommendations"][0]["evidence_ids"] == [
         risk["evidence"][0]["evidence_id"]
     ]
+
+
+def test_distinct_repeated_middle_findings_can_raise_transcript_indicator():
+    findings = [
+        {
+            "phrase": phrase,
+            "video_ids": ["video-a", "video-b", "video-c"],
+            "video_titles": ["Video A", "Video B", "Video C"],
+            "evidence_excerpt": phrase + ".",
+        }
+        for phrase in (
+            "The first repeated explanation has unique substance",
+            "The second repeated example has separate supporting details",
+            "The third recycled sequence has its own distinct information",
+        )
+    ]
+    risk = analyze_channel_risk(
+        transcript_report(repeated_middle=findings),
+        visual_report(),
+    )
+
+    assert len(risk["evidence"]) == 3
+    assert risk["indicators"]["transcript"]["level"] == "Elevated"
 
 
 def test_tfidf_and_exact_phrase_for_same_middle_passage_are_deduplicated():
@@ -118,6 +141,90 @@ def test_tfidf_and_exact_phrase_for_same_middle_passage_are_deduplicated():
     assert "exact_ngram" in risk["evidence"][0]["correlated_signals"]
     assert "tfidf_section_similarity" in risk["evidence"][0]["correlated_signals"]
     assert risk["evidence"][0]["similarity_metrics"]["middle_similarity"] == 0.91
+    assert risk["evidence"][0]["pairwise_metrics"][0]["video_ids"] == [
+        "video-a",
+        "video-b",
+    ]
+    assert {
+        excerpt["video_id"]
+        for excerpt in risk["evidence"][0]["pairwise_metrics"][0]["excerpts"]
+    } == {"video-a", "video-b"}
+
+
+def test_repeated_phrase_preserves_each_pair_score_and_excerpt_video_association():
+    report = transcript_report(
+        videos_analyzed=3,
+        repeated_middle=[
+            {
+                "phrase": "A repeated phrase across three videos has clear evidence",
+                "video_ids": ["video-a", "video-b", "video-c"],
+                "video_titles": ["Video A", "Video B", "Video C"],
+                "evidence_excerpt": "A repeated phrase across three videos has clear evidence.",
+            }
+        ],
+        pairwise=[
+            {
+                "video_a_id": "video-c",
+                "video_b_id": "video-a",
+                "video_a": "Alpha title",
+                "video_b": "Zulu title",
+                "middle_similarity": 0.72,
+                "middle_excerpt_a": "Pair excerpt from video-c.",
+                "middle_excerpt_b": "Pair excerpt from video-a.",
+            },
+            {
+                "video_a_id": "video-a",
+                "video_b_id": "video-b",
+                "video_a": "Video A",
+                "video_b": "Video B",
+                "middle_similarity": 0.83,
+                "middle_excerpt_a": "Pair excerpt from Video A.",
+                "middle_excerpt_b": "Pair excerpt from Video B.",
+            },
+            {
+                "video_a_id": "video-b",
+                "video_b_id": "video-c",
+                "video_a": "Video B",
+                "video_b": "Video C",
+                "middle_similarity": 0.96,
+                "middle_excerpt_a": "Pair excerpt from Video B.",
+                "middle_excerpt_b": "Pair excerpt from Video C.",
+            },
+        ],
+    )
+    risk = analyze_channel_risk(report, visual_report())
+    evidence = next(item for item in risk["evidence"] if item["type"] == "repeated_phrase")
+
+    pair_metrics = {
+        frozenset(pair["video_ids"]): pair
+        for pair in evidence["pairwise_metrics"]
+    }
+    assert (
+        pair_metrics[frozenset({"video-c", "video-a"})]["metrics"]["middle_similarity"]
+        == 0.72
+    )
+    assert (
+        pair_metrics[frozenset({"video-a", "video-b"})]["metrics"]["middle_similarity"]
+        == 0.83
+    )
+    assert (
+        pair_metrics[frozenset({"video-b", "video-c"})]["metrics"]["middle_similarity"]
+        == 0.96
+    )
+    assert evidence["similarity_metrics"] == {}
+
+    for pair in pair_metrics.values():
+        expected = {
+            video["video_id"]: video["title"]
+            for video in pair["videos"]
+        }
+        assert all(
+            expected[excerpt["video_id"]] == excerpt["video_title"]
+            for excerpt in pair["excerpts"]
+        )
+        assert {
+            excerpt["video_id"] for excerpt in pair["excerpts"]
+        } == set(pair["video_ids"])
 
 
 def test_repeated_narrative_structure_is_one_finding_per_video_pair():
