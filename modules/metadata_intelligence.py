@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
@@ -27,8 +28,44 @@ _HIGH_SIGNAL_TYPES = {
     "repeated_title_pattern",
     "repeated_title_prefix",
     "title_transcript_mismatch",
-    "boilerplate_description",
 }
+
+_ATTRIBUTION_OR_SOCIAL_DOMAINS = {
+    "creativecommons.org",
+    "commons.wikimedia.org",
+    "wikimedia.org",
+    "wikipedia.org",
+    "en.wikipedia.org",
+    "nasa.gov",
+    "doi.org",
+    "arxiv.org",
+    "pubmed.ncbi.nlm.nih.gov",
+    "nature.com",
+    "science.org",
+    "youtube.com",
+    "www.youtube.com",
+    "youtu.be",
+    "twitter.com",
+    "x.com",
+    "instagram.com",
+    "www.instagram.com",
+    "facebook.com",
+    "www.facebook.com",
+    "tiktok.com",
+    "www.tiktok.com",
+    "patreon.com",
+    "www.patreon.com",
+    "spotify.com",
+    "open.spotify.com",
+    "podcasts.apple.com",
+    "github.com",
+}
+
+_CREDIT_HEADER_PATTERN = re.compile(
+    r"\b(?:patron|patreon|supporter|supporters|credits|special thanks|"
+    r"thank you to|thanks to|sources|references|music by|stock footage)\b",
+    re.IGNORECASE,
+)
 
 
 def _evidence_id(kind: str, identity: tuple[str, ...]) -> str:
@@ -113,18 +150,50 @@ def _extract_keywords(text: str, min_len: int = 4) -> set[str]:
     }
 
 
+def _is_proper_name_list(parts: list[str]) -> bool:
+    """Return True when comma-separated items look like human credit/supporter names."""
+    name_like = 0
+    for part in parts:
+        tokens = part.split()
+        if 2 <= len(tokens) <= 4 and all(
+            token[0].isupper() and any(ch.isalpha() for ch in token)
+            for token in tokens
+        ):
+            name_like += 1
+    return bool(parts) and (name_like / len(parts)) >= 0.55
+
+
 def _detect_keyword_stuffing(description: str) -> str | None:
-    for line in (description or "").splitlines():
+    lines = (description or "").splitlines()
+    for idx, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
             continue
+        prev_context = " ".join(lines[max(0, idx - 2):idx + 1])
         for sep in (",", "|"):
             parts = [p.strip() for p in stripped.split(sep) if p.strip()]
             if len(parts) >= 12:
                 short_terms = sum(1 for p in parts if len(p.split()) <= 4)
                 if short_terms / len(parts) >= 0.75:
+                    if _is_proper_name_list(parts) or _CREDIT_HEADER_PATTERN.search(prev_context):
+                        continue
                     return stripped[:240]
     return None
+
+
+def _clean_external_urls(description: str) -> list[str]:
+    """Extract cleaned external URLs excluding standard attribution/citation/social domains."""
+    cleaned: list[str] = []
+    for raw in _URL_PATTERN.findall(description or ""):
+        url = raw.rstrip(".,;:)]}'\"")
+        host = (urlsplit(url).hostname or "").lower()
+        if any(
+            host == domain or host.endswith("." + domain)
+            for domain in _ATTRIBUTION_OR_SOCIAL_DOMAINS
+        ):
+            continue
+        cleaned.append(url)
+    return cleaned
 
 
 def _is_sensational_title(title: str) -> tuple[bool, dict[str, Any]]:
@@ -407,33 +476,44 @@ def analyze_channel_metadata(
                 }
             )
 
-    # 3a. Boilerplate descriptions
-    for idx_a, idx_b, score in _tfidf_pairs(descriptions_all, threshold=0.80):
-        if len(descriptions_all[idx_a].strip()) < 40 or len(descriptions_all[idx_b].strip()) < 40:
-            continue
-        ids = sorted({video_ids_all[idx_a], video_ids_all[idx_b]})
-        titles = sorted({titles_all[idx_a], titles_all[idx_b]})
+    # 3a. Boilerplate descriptions (grouped into one channel-level observation)
+    boilerplate_pairs = [
+        (idx_a, idx_b, score)
+        for idx_a, idx_b, score in _tfidf_pairs(descriptions_all, threshold=0.80)
+        if len(descriptions_all[idx_a].strip()) >= 40
+        and len(descriptions_all[idx_b].strip()) >= 40
+    ]
+    if boilerplate_pairs:
+        bp_indices = sorted({i for pair in boilerplate_pairs for i in pair[:2]})
+        ids = sorted({video_ids_all[i] for i in bp_indices})
+        titles = sorted({titles_all[i] for i in bp_indices})
+        max_sim = max(score for _, _, score in boilerplate_pairs)
         evidence.append(
             {
-                "evidence_id": _evidence_id("description-pair", tuple(ids)),
+                "evidence_id": _evidence_id("description-boilerplate", tuple(ids)),
                 "category": "metadata",
                 "type": "boilerplate_description",
                 "video_ids": ids,
                 "video_titles": titles,
                 "excerpts": [
-                    {"section": "description", "text": descriptions_all[idx_a][:220]},
-                    {"section": "description", "text": descriptions_all[idx_b][:220]},
+                    {"section": "description", "text": descriptions_all[bp_indices[0]][:220]},
                 ],
-                "metrics": {"description_similarity": score},
+                "metrics": {
+                    "matched_pairs": len(boilerplate_pairs),
+                    "affected_videos": len(bp_indices),
+                    "max_description_similarity": max_sim,
+                },
                 "confidence": "Low",
                 "why_it_matters": (
-                    "Highly similar descriptions can reflect standard channel links and "
-                    "disclaimers, or copy-pasted video packaging lacking video-specific detail."
+                    "Highly similar descriptions can reflect standard channel links, "
+                    "credits, and disclaimers, or copy-pasted video packaging lacking "
+                    "video-specific detail."
                 ),
             }
         )
 
-    # 3b/3c/3d. Hashtags (>15), keyword stuffing, external link density (>=8)
+    # 3b/3c/3d. Hashtags (>15), keyword stuffing, non-attribution external link density (>=8)
+    high_link_indices: list[tuple[int, list[str]]] = []
     for idx, desc in enumerate(descriptions_all):
         if not desc:
             continue
@@ -485,52 +565,72 @@ def analyze_channel_metadata(
                 }
             )
 
-        urls = _URL_PATTERN.findall(desc)
+        urls = _clean_external_urls(desc)
         if len(urls) >= 8:
-            evidence.append(
-                {
-                    "evidence_id": _evidence_id("link-density", (vid,)),
-                    "category": "metadata",
-                    "type": "high_external_link_density",
-                    "video_ids": [vid],
-                    "video_titles": [title],
-                    "excerpts": [{"section": "links", "text": ", ".join(urls[:5])}],
-                    "metrics": {"url_count": len(urls)},
-                    "confidence": "Low",
-                    "why_it_matters": (
-                        "A high number of external links can draw affiliate or link-spam "
-                        "scrutiny; confirm every destination is legitimate and relevant."
-                    ),
-                }
-            )
+            high_link_indices.append((idx, urls))
 
-    # 4. Tag hygiene
+    if high_link_indices:
+        ids = sorted({video_ids_all[i] for i, _ in high_link_indices})
+        titles = sorted({titles_all[i] for i, _ in high_link_indices})
+        max_urls = max(len(u) for _, u in high_link_indices)
+        sample_urls = high_link_indices[0][1][:5]
+        evidence.append(
+            {
+                "evidence_id": _evidence_id("link-density", tuple(ids)),
+                "category": "metadata",
+                "type": "high_external_link_density",
+                "video_ids": ids,
+                "video_titles": titles,
+                "excerpts": [{"section": "links", "text": ", ".join(sample_urls)}],
+                "metrics": {
+                    "affected_videos": len(high_link_indices),
+                    "max_url_count": max_urls,
+                },
+                "confidence": "Low",
+                "why_it_matters": (
+                    "A high number of non-attribution external links can draw affiliate "
+                    "or link-spam scrutiny; confirm every destination is legitimate and relevant."
+                ),
+            }
+        )
+
+    # 4. Tag hygiene (grouped per channel to avoid per-video inflation)
     tag_sets: list[tuple[int, set[str]]] = []
+    excessive_tag_indices: list[tuple[int, list[str]]] = []
     for idx, video in enumerate(videos):
         raw_tags = video.get("tags") or []
         if not isinstance(raw_tags, list):
             continue
         tags_clean = [str(t).strip() for t in raw_tags if str(t).strip()]
         if len(tags_clean) >= 30:
-            vid = video_ids_all[idx]
-            evidence.append(
-                {
-                    "evidence_id": _evidence_id("excessive-tags", (vid,)),
-                    "category": "metadata",
-                    "type": "excessive_tags",
-                    "video_ids": [vid],
-                    "video_titles": [titles_all[idx]],
-                    "excerpts": [{"section": "tags", "text": ", ".join(tags_clean[:20])}],
-                    "metrics": {"tag_count": len(tags_clean)},
-                    "confidence": "Low",
-                    "why_it_matters": (
-                        "A large number of tags increases the chance of irrelevant or "
-                        "repetitive tags. Keep tags accurate and directly tied to the video."
-                    ),
-                }
-            )
+            excessive_tag_indices.append((idx, tags_clean))
         if tags_clean:
             tag_sets.append((idx, {t.lower() for t in tags_clean}))
+
+    if excessive_tag_indices:
+        ids = sorted({video_ids_all[i] for i, _ in excessive_tag_indices})
+        titles = sorted({titles_all[i] for i, _ in excessive_tag_indices})
+        evidence.append(
+            {
+                "evidence_id": _evidence_id("excessive-tags", tuple(ids)),
+                "category": "metadata",
+                "type": "excessive_tags",
+                "video_ids": ids,
+                "video_titles": titles,
+                "excerpts": [
+                    {"section": "tags", "text": ", ".join(excessive_tag_indices[0][1][:20])}
+                ],
+                "metrics": {
+                    "affected_videos": len(excessive_tag_indices),
+                    "max_tag_count": max(len(t) for _, t in excessive_tag_indices),
+                },
+                "confidence": "Low",
+                "why_it_matters": (
+                    "A large number of tags increases the chance of irrelevant or "
+                    "repetitive tags. Keep tags accurate and directly tied to the video."
+                ),
+            }
+        )
 
     # Near-identical tag lists across >= 3 videos (Jaccard >= 0.85)
     tag_clusters: list[list[int]] = []
@@ -575,15 +675,15 @@ def analyze_channel_metadata(
     if burst_evidence:
         evidence.append(burst_evidence)
 
-    # Qualitative indicator level
+    # Qualitative indicator level: only high-signal spam/template cues can elevate
+    high_signal_types_present = {
+        item["type"] for item in evidence if item["type"] in _HIGH_SIGNAL_TYPES
+    }
     high_signal_count = sum(1 for item in evidence if item["type"] in _HIGH_SIGNAL_TYPES)
-    if high_signal_count >= 2 or len(evidence) >= 4:
+    if high_signal_count >= 2 or len(high_signal_types_present) >= 2:
         level = "Elevated"
-    elif evidence:
-        if any(item["type"] in _HIGH_SIGNAL_TYPES for item in evidence):
-            level = "Moderate"
-        else:
-            level = "Low"
+    elif high_signal_count == 1:
+        level = "Moderate"
     else:
         level = "Low"
 

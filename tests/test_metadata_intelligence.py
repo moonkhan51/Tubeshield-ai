@@ -121,3 +121,37 @@ def test_upload_cadence_burst_and_shorts_ratio():
     assert report["format_summary"]["made_for_kids_count"] == 4
     assert report["format_summary"]["max_uploads_in_24h"] == 4
     assert any(item["type"] == "high_upload_cadence" for item in report["evidence"])
+
+
+def test_patreon_supporter_credits_are_not_flagged_as_keyword_stuffing():
+    credits = (
+        "Support us on Patreon!\n"
+        "Special thanks to our supporters:\n"
+        "Arlo Stewart, Ben Sowerby, Brendon Toderian, Clara Jensen, Daniel Park, "
+        "Elena Rossi, Felix Navarro, Grace Patel, Hannah Kim, Isaac Brooks, "
+        "Julia Santos, Kevin Cho, Liam Turner, Maya Singh"
+    )
+    videos = [_video("v1", "How Neutron Stars Form", credits)]
+    report = analyze_channel_metadata(videos)
+    assert not any(item["type"] == "description_keyword_stuffing" for item in report["evidence"])
+    assert report["level"] == "Low"
+
+
+def test_attribution_and_social_links_do_not_trigger_link_spam():
+    desc = (
+        "Sources & CC attribution:\n"
+        "https://creativecommons.org/licenses/by/2.0:\n"
+        "https://commons.wikimedia.org/wiki/File:A.jpg,\n"
+        "https://commons.wikimedia.org/wiki/File:B.jpg\n"
+        "https://en.wikipedia.org/wiki/Jupiter\n"
+        "https://www.nasa.gov/image1\n"
+        "https://doi.org/10.1000/xyz\n"
+        "https://www.youtube.com/@example\n"
+        "https://www.instagram.com/example\n"
+        "https://www.patreon.com/example\n"
+        "https://open.spotify.com/show/example\n"
+    )
+    videos = [_video("v1", "Inside Jupiter", desc)]
+    report = analyze_channel_metadata(videos)
+    assert not any(item["type"] == "high_external_link_density" for item in report["evidence"])
+    assert report["level"] == "Low"
