@@ -1,6 +1,7 @@
 """Official YouTube Data API channel and video metadata fetching."""
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,6 +16,29 @@ class YouTubeConfigurationError(RuntimeError):
 
 class YouTubeFetchError(RuntimeError):
     """Raised when YouTube API retrieval fails."""
+
+
+_ISO_DURATION_PATTERN = re.compile(
+    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$"
+)
+
+
+def parse_iso8601_duration(value: str | None) -> int | None:
+    """Parse an ISO-8601 duration string (e.g., PT1M30S) into total seconds."""
+    if not value or not isinstance(value, str):
+        return None
+    match = _ISO_DURATION_PATTERN.match(value.strip().upper())
+    if not match:
+        return None
+    parts = {key: int(val) if val else 0 for key, val in match.groupdict().items()}
+    if not any(match.groupdict().values()):
+        return None
+    return (
+        parts["days"] * 86400
+        + parts["hours"] * 3600
+        + parts["minutes"] * 60
+        + parts["seconds"]
+    )
 
 
 def best_thumbnail_url(thumbnails: dict[str, dict]) -> str:
@@ -169,24 +193,64 @@ class YouTubeFetcher:
                         "view_count": None,
                         "like_count": None,
                         "comment_count": None,
+                        "tags": [],
+                        "category_id": "",
+                        "default_audio_language": "",
+                        "duration_seconds": None,
+                        "caption_available": None,
+                        "made_for_kids": None,
+                        "is_short": False,
                     }
                 )
 
             if page_videos:
                 video_ids = [video["video_id"] for video in page_videos]
-                statistics = self.youtube.videos().list(
-                    part="statistics",
+                details = self.youtube.videos().list(
+                    part="statistics,snippet,contentDetails,status",
                     id=",".join(video_ids),
                 ).execute()
-                stats_by_id = {
-                    item["id"]: item.get("statistics", {})
-                    for item in statistics.get("items", [])
+                details_by_id = {
+                    item["id"]: item
+                    for item in details.get("items", [])
                 }
                 for video in page_videos:
-                    values = stats_by_id.get(video["video_id"], {})
+                    item = details_by_id.get(video["video_id"], {})
+                    values = item.get("statistics", {})
+                    v_snippet = item.get("snippet", {})
+                    content_details = item.get("contentDetails", {})
+                    status = item.get("status", {})
                     video["view_count"] = self._optional_int(values.get("viewCount"))
                     video["like_count"] = self._optional_int(values.get("likeCount"))
                     video["comment_count"] = self._optional_int(values.get("commentCount"))
+                    tags = v_snippet.get("tags")
+                    video["tags"] = [str(tag) for tag in tags] if isinstance(tags, list) else []
+                    video["category_id"] = str(v_snippet.get("categoryId") or "")
+                    video["default_audio_language"] = str(
+                        v_snippet.get("defaultAudioLanguage")
+                        or v_snippet.get("defaultLanguage")
+                        or ""
+                    )
+                    duration_seconds = parse_iso8601_duration(content_details.get("duration"))
+                    video["duration_seconds"] = duration_seconds
+                    caption_flag = content_details.get("caption")
+                    video["caption_available"] = (
+                        caption_flag == "true" if caption_flag is not None else None
+                    )
+                    made_for_kids = status.get("madeForKids")
+                    video["made_for_kids"] = (
+                        bool(made_for_kids) if isinstance(made_for_kids, bool) else None
+                    )
+                    combined_text = " ".join(
+                        [
+                            video.get("title", ""),
+                            video.get("description", ""),
+                            " ".join(video["tags"]),
+                        ]
+                    ).lower()
+                    video["is_short"] = bool(
+                        (duration_seconds is not None and 0 < duration_seconds <= 60)
+                        or "#shorts" in combined_text
+                    )
 
             videos.extend(page_videos)
             page_token = response.get("nextPageToken")

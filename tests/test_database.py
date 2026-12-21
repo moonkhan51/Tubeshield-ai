@@ -245,3 +245,73 @@ def test_existing_visual_schema_migrates_thumbnail_fingerprints(tmp_path):
         "ocr_placement_json",
         "composition_json",
     } <= thumbnail_columns
+
+
+def test_existing_fetched_videos_schema_migrates_metadata_columns(tmp_path):
+    database_path = tmp_path / "legacy-videos.db"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE channel_analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_url TEXT NOT NULL,
+                channel_id TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE fetched_videos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                analysis_id INTEGER,
+                video_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT,
+                published_at TEXT,
+                thumbnail_url TEXT,
+                view_count INTEGER,
+                like_count INTEGER,
+                comment_count INTEGER
+            )
+            """
+        )
+
+    initialize_database(database_path)
+
+    with sqlite3.connect(database_path) as connection:
+        video_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(fetched_videos)")
+        }
+
+    assert {
+        "tags_json",
+        "duration_seconds",
+        "is_short",
+        "made_for_kids",
+        "category_id",
+    } <= video_columns
+
+    analysis_id = create_analysis(database_path, "@TubeCreator", "UC123")
+    save_videos(
+        database_path,
+        analysis_id,
+        [
+            {
+                "video_id": "v1",
+                "title": "Rich video",
+                "tags": ["alpha", "beta"],
+                "duration_seconds": 45,
+                "is_short": True,
+                "made_for_kids": False,
+                "category_id": "22",
+            }
+        ],
+    )
+    with sqlite3.connect(database_path) as connection:
+        row = connection.execute(
+            "SELECT tags_json, duration_seconds, is_short, made_for_kids, category_id "
+            "FROM fetched_videos WHERE video_id = 'v1'"
+        ).fetchone()
+    assert row == ('["alpha", "beta"]', 45, 1, 0, "22")

@@ -15,7 +15,14 @@ from modules.database import (
     save_visual_analysis_result,
 )
 from modules.content_similarity import analyze_channel_content
+from modules.metadata_intelligence import analyze_channel_metadata
+from modules.policy_knowledge import (
+    analyze_policy_signals,
+    run_optional_llm_policy_review,
+)
+from modules.report_exporter import export_report_json, export_report_markdown
 from modules.risk_intelligence import analyze_channel_risk
+from modules.semantic_similarity import analyze_semantic_similarity
 from modules.transcripts import (
     TranscriptSegment,
     TranscriptUnavailableError,
@@ -312,29 +319,109 @@ with st.container(border=True):
                         visual_report,
                     )
 
-                risk_report = analyze_channel_risk(content_report, visual_report)
+                metadata_report = analyze_channel_metadata(videos, transcript_videos)
+                semantic_report = analyze_semantic_similarity(transcript_videos)
+                policy_report = analyze_policy_signals(
+                    videos,
+                    transcript_videos,
+                    metadata_report,
+                )
+                llm_policy_review = run_optional_llm_policy_review(
+                    videos,
+                    transcript_videos,
+                )
+                risk_report = analyze_channel_risk(
+                    content_report,
+                    visual_report,
+                    metadata_report=metadata_report,
+                    policy_report=policy_report,
+                    semantic_report=semantic_report,
+                )
+                content_report["metadata_intelligence"] = metadata_report
+                content_report["semantic_intelligence"] = semantic_report
+                content_report["policy_intelligence"] = policy_report
+                content_report["llm_policy_review"] = llm_policy_review
                 content_report["risk_intelligence"] = risk_report
                 save_analysis_result(DATABASE_PATH, analysis_id, content_report)
 
+                channel_info = {
+                    "channel_id": channel.channel_id,
+                    "title": channel.title,
+                    "subscriber_count": getattr(channel, "subscriber_count", None),
+                    "view_count": getattr(channel, "view_count", None),
+                    "video_count": getattr(channel, "video_count", None),
+                    "description": getattr(channel, "description", ""),
+                }
+                markdown_export = export_report_markdown(
+                    channel_info,
+                    risk_report,
+                    metadata_report=metadata_report,
+                    policy_report=policy_report,
+                    semantic_report=semantic_report,
+                )
+                json_export = export_report_json(
+                    channel_info,
+                    content_report,
+                    visual_report,
+                    metadata_report=metadata_report,
+                    policy_report=policy_report,
+                    semantic_report=semantic_report,
+                    risk_report=risk_report,
+                )
+
                 st.subheader("Channel Risk Intelligence")
                 st.caption(
-                    "Qualitative evidence indicators only; similarity does not prove "
-                    "a policy violation or predict a YouTube decision."
+                    "Qualitative evidence indicators only; similarity and keyword cues "
+                    "do not prove a policy violation or predict a YouTube decision."
                 )
-                risk_overview = st.columns(3)
-                risk_overview[0].metric(
+                risk_row_1 = st.columns(3)
+                risk_row_1[0].metric(
                     "Overall indicator",
                     risk_report["summary"]["level"],
                 )
-                risk_overview[1].metric(
+                risk_row_1[1].metric(
                     "Transcript indicator",
                     risk_report["indicators"]["transcript"]["level"],
                 )
-                risk_overview[2].metric(
+                risk_row_1[2].metric(
+                    "Semantic indicator",
+                    risk_report["indicators"]["semantic"]["level"],
+                )
+                risk_row_2 = st.columns(3)
+                risk_row_2[0].metric(
+                    "Metadata indicator",
+                    risk_report["indicators"]["metadata"]["level"],
+                )
+                risk_row_2[1].metric(
+                    "Policy signal indicator",
+                    risk_report["indicators"]["policy"]["level"],
+                )
+                risk_row_2[2].metric(
                     "Visual indicator",
                     risk_report["indicators"]["visual"]["level"],
                 )
                 st.write(risk_report["summary"]["text"])
+                if risk_report.get("dimension_breakdown"):
+                    st.dataframe(
+                        risk_report["dimension_breakdown"],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                export_cols = st.columns(2)
+                export_cols[0].download_button(
+                    "Download Markdown Report",
+                    data=markdown_export,
+                    file_name=f"tubeshield-{channel.channel_id}.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                )
+                export_cols[1].download_button(
+                    "Download JSON Report",
+                    data=json_export,
+                    file_name=f"tubeshield-{channel.channel_id}.json",
+                    mime="application/json",
+                    use_container_width=True,
+                )
                 st.write(
                     "**Transcript assessment:** "
                     + risk_report["indicators"]["transcript"]["status"]
@@ -352,6 +439,81 @@ with st.container(border=True):
                 st.caption(
                     risk_report["branding_and_recurring_formats"]["interpretation"]
                 )
+
+                st.write("")
+                st.subheader("YouTube Policy Signal Review")
+                st.caption(policy_report["caution"])
+                st.dataframe(
+                    policy_report["categories_summary"],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                if policy_report["evidence"]:
+                    for p_item in policy_report["evidence"]:
+                        with st.expander(
+                            f"{p_item['policy_title']}: "
+                            f"{p_item['type'].replace('_', ' ').title()} "
+                            f"({p_item['severity_cue']})"
+                        ):
+                            st.write("Affected videos: " + ", ".join(p_item["video_titles"]))
+                            st.write(f"Official source: {p_item['policy_url']} (reviewed {p_item['policy_reviewed_on']})")
+                            for excerpt in p_item["excerpts"]:
+                                st.text(f"{excerpt.get('video_title') or excerpt.get('section')}: {excerpt['text']}")
+                            st.caption(f"{p_item['why_it_matters']} {p_item['context_caveat']}")
+                else:
+                    st.info("No policy-risk signal was detected in available text evidence.")
+
+                with st.expander(f"Optional AI-assisted policy review ({llm_policy_review['status']})"):
+                    st.write(llm_policy_review.get("note", ""))
+                    if llm_policy_review.get("findings"):
+                        st.dataframe(
+                            llm_policy_review["findings"],
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+
+                st.write("")
+                st.subheader("Metadata & Format Intelligence")
+                st.caption(metadata_report["caution"])
+                fmt = metadata_report["format_summary"]
+                fmt_cols = st.columns(4)
+                fmt_cols[0].metric("Shorts", fmt["shorts_count"])
+                fmt_cols[1].metric("Long-form", fmt["long_form_count"])
+                fmt_cols[2].metric("Made for kids", fmt["made_for_kids_count"])
+                fmt_cols[3].metric("Peak uploads / 24h", fmt["max_uploads_in_24h"])
+                if metadata_report["evidence"]:
+                    for m_item in metadata_report["evidence"]:
+                        with st.expander(
+                            f"{m_item['type'].replace('_', ' ').title()} ({m_item['evidence_id']})"
+                        ):
+                            st.write("Affected videos: " + ", ".join(m_item["video_titles"]))
+                            for excerpt in m_item["excerpts"]:
+                                st.text(f"{excerpt.get('section', 'metadata')}: {excerpt['text']}")
+                            st.caption(m_item["why_it_matters"])
+                else:
+                    st.info("No metadata repetition or spam cue was detected in available metadata.")
+
+                st.write("")
+                st.subheader("Semantic & Template Similarity")
+                st.caption(semantic_report["caution"])
+                st.write(f"**Embedding method:** `{semantic_report['embedding_method']}`")
+                if semantic_report["pairwise"]:
+                    st.dataframe(
+                        semantic_report["pairwise"],
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("At least two videos with transcripts are needed for semantic comparison.")
+                if semantic_report["evidence"]:
+                    for s_item in semantic_report["evidence"]:
+                        with st.expander(
+                            f"{s_item['type'].replace('_', ' ').title()} ({s_item['evidence_id']})"
+                        ):
+                            st.write("Affected videos: " + ", ".join(s_item["video_titles"]))
+                            if s_item.get("similarity_metrics"):
+                                st.json(s_item["similarity_metrics"])
+                            st.caption(s_item["why_it_matters"])
 
                 if risk_report["evidence"]:
                     st.markdown("**Evidence and affected videos**")
@@ -519,9 +681,9 @@ st.subheader("Analysis Results")
 st.markdown(
     """
     <div class="placeholder">
-        <strong>Health and policy-risk analysis is not available yet</strong><br>
-        TubeShield AI only shows retrieved public metadata until evidence-based
-        analysis rules are implemented.
+        <strong>Ready for channel analysis</strong><br>
+        Enter a YouTube channel above to run an advisory health, metadata,
+        and policy-risk review.
     </div>
     """,
     unsafe_allow_html=True,

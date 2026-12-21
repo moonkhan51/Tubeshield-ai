@@ -4,6 +4,8 @@ from hashlib import sha256
 import math
 import re
 
+from modules.policy_knowledge import POLICY_CATALOG, REVIEWED_ON
+
 
 _REPEATED_SECTIONS = (
     ("opening", "repeated_openings"),
@@ -653,28 +655,64 @@ def _indicator(
     }
 
 
+def _normalize_external_evidence(item: dict) -> dict:
+    """Normalize evidence from metadata, policy, or semantic analyzers."""
+    sections = item.get("sections")
+    if not sections:
+        sections = [item.get("category", "general")]
+    return {
+        **item,
+        "sections": sections,
+        "video_ids": _as_strings(item.get("video_ids")),
+        "video_titles": _as_strings(item.get("video_titles")),
+        "excerpts": list(item.get("excerpts") or []),
+        "similarity_metrics": dict(item.get("similarity_metrics") or item.get("metrics") or {}),
+        "confidence": item.get("confidence") or "Low",
+        "why_it_matters": item.get("why_it_matters") or "",
+    }
+
+
 def _recommendations(evidence: list[dict]) -> list[dict]:
     grouped = {}
     for item in evidence:
-        if item["category"] == "transcript" and "middle" in item["sections"]:
+        category = item.get("category")
+        if category == "transcript" and "middle" in item["sections"]:
             text = (
                 "Review the repeated body passage and replace recycled explanation "
                 "with video-specific examples or analysis."
             )
-        elif item["category"] == "transcript" and "opening" in item["sections"]:
+        elif category == "transcript" and "opening" in item["sections"]:
             text = (
                 "Review whether repeated openings also repeat the substantive setup; "
                 "a consistent greeting alone can be retained."
             )
-        elif item["category"] == "transcript" and "ending" in item["sections"]:
+        elif category == "transcript" and "ending" in item["sections"]:
             text = (
                 "A consistent sign-off can be retained; check that each video's "
                 "main explanation and conclusion remain specific to its subject."
             )
-        elif item["category"] == "transcript":
+        elif category == "transcript":
             text = (
                 "Review the similar transcript sections and vary the explanation, "
                 "examples, or narrative progression where the substance is repeated."
+            )
+        elif category == "metadata":
+            text = (
+                "Review flagged titles, descriptions, tags, or upload bursts to ensure "
+                "packaging is accurate, distinct, and free of hashtag/keyword stuffing."
+            )
+        elif category == "policy":
+            policy_url = item.get("policy_url", "")
+            policy_title = item.get("policy_title", "official YouTube policy")
+            suffix = f" ({policy_url})" if policy_url else ""
+            text = (
+                f"Manually review flagged text against {policy_title}{suffix} "
+                "to confirm proper framing, rights, or disclosures."
+            )
+        elif category == "semantic":
+            text = (
+                "Vary script structure, transitions, and phrasing so videos do not "
+                "read like paraphrased versions of the same template."
             )
         else:
             text = (
@@ -692,7 +730,13 @@ def _recommendations(evidence: list[dict]) -> list[dict]:
     return list(grouped.values())
 
 
-def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | None) -> dict:
+def analyze_channel_risk(
+    transcript_report: dict | None,
+    visual_report: dict | None,
+    metadata_report: dict | None = None,
+    policy_report: dict | None = None,
+    semantic_report: dict | None = None,
+) -> dict:
     """Combine existing reports without treating similarity as a policy verdict."""
     transcript_report = transcript_report or {}
     visual_report = visual_report or {}
@@ -714,7 +758,55 @@ def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | N
         transcript_evidence = []
         topic_context = []
     visual_evidence = _visual_evidence(visual_report) if visual_assessed else []
-    evidence = transcript_evidence + visual_evidence
+
+    metadata_assessed = bool(
+        metadata_report
+        and _count(metadata_report.get("videos_analyzed")) >= 1
+        and metadata_report.get("status") != "NOT ASSESSED"
+    )
+    metadata_evidence = (
+        [_normalize_external_evidence(item) for item in (metadata_report.get("evidence") or [])]
+        if metadata_assessed
+        else []
+    )
+
+    policy_assessed = bool(
+        policy_report
+        and _count(policy_report.get("videos_analyzed")) >= 1
+        and policy_report.get("status") != "NOT ASSESSED"
+    )
+    policy_evidence = (
+        [_normalize_external_evidence(item) for item in (policy_report.get("evidence") or [])]
+        if policy_assessed
+        else []
+    )
+
+    semantic_assessed = bool(
+        semantic_report
+        and _count(semantic_report.get("videos_analyzed")) >= 2
+        and semantic_report.get("status") != "NOT ASSESSED"
+    )
+    semantic_evidence = (
+        [_normalize_external_evidence(item) for item in (semantic_report.get("evidence") or [])]
+        if semantic_assessed
+        else []
+    )
+
+    seen_ids: set[str] = set()
+    evidence: list[dict] = []
+    for item in (
+        transcript_evidence
+        + visual_evidence
+        + metadata_evidence
+        + policy_evidence
+        + semantic_evidence
+    ):
+        ev_id = item.get("evidence_id")
+        if ev_id and ev_id in seen_ids:
+            continue
+        if ev_id:
+            seen_ids.add(ev_id)
+        evidence.append(item)
 
     transcript_level = (
         _transcript_level(transcript_evidence)
@@ -759,9 +851,79 @@ def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | N
         visual_status = "NOT ASSESSED"
         visual_summary = "No valid thumbnail analysis was available."
 
+    if metadata_assessed:
+        metadata_level = str(metadata_report.get("level") or "Low")
+        metadata_status = str(
+            metadata_report.get("status")
+            or (
+                "METADATA PATTERNS OBSERVED"
+                if metadata_evidence
+                else "NO ISSUE DETECTED IN AVAILABLE EVIDENCE"
+            )
+        )
+        metadata_summary = (
+            "Metadata review cues cover titles, descriptions, hashtags, tags, format "
+            "mix, and upload cadence; they do not prove spam or policy violations."
+            if metadata_evidence
+            else "No metadata repetition or spam cue was detected in available metadata."
+        )
+    else:
+        metadata_level = "NOT ASSESSED"
+        metadata_status = "NOT ASSESSED"
+        metadata_summary = "No metadata analysis was provided."
+
+    if policy_assessed:
+        policy_level = str(policy_report.get("level") or "Low")
+        policy_status = str(
+            policy_report.get("status")
+            or (
+                "POLICY SIGNALS OBSERVED"
+                if policy_evidence
+                else "NO ISSUE DETECTED IN AVAILABLE EVIDENCE"
+            )
+        )
+        policy_summary = (
+            "Advisory keyword and metadata signals linked to official YouTube policies. "
+            "Context cannot be verified automatically; review flagged items manually."
+            if policy_evidence
+            else "No policy-risk signal was detected in available text evidence."
+        )
+    else:
+        policy_level = "NOT ASSESSED"
+        policy_status = "NOT ASSESSED"
+        policy_summary = "No policy signal scan was provided."
+
+    if semantic_assessed:
+        semantic_level = str(semantic_report.get("level") or "Low")
+        semantic_status = str(
+            semantic_report.get("status")
+            or (
+                "SEMANTIC OR TEMPLATE PATTERNS OBSERVED"
+                if semantic_evidence
+                else "NO ISSUE DETECTED IN AVAILABLE EVIDENCE"
+            )
+        )
+        semantic_summary = (
+            "Semantic and structural cues highlight possible paraphrased templates or "
+            "uniform script pacing; raw audio and video frames are not assessed."
+            if semantic_evidence
+            else "No paraphrased-template or pacing uniformity cue was detected."
+        )
+    else:
+        semantic_level = "NOT ASSESSED"
+        semantic_status = "NOT ASSESSED"
+        semantic_summary = "At least two transcripts are needed for semantic comparison."
+
+    # Visual-only similarity never raises the overall channel indicator.
     assessed_levels = [
         level
-        for level in (transcript_level, "Low" if visual_assessed else "NOT ASSESSED")
+        for level in (
+            transcript_level,
+            semantic_level,
+            metadata_level,
+            policy_level,
+            "Low" if visual_assessed else "NOT ASSESSED",
+        )
         if level != "NOT ASSESSED"
     ]
     overall_level = max(
@@ -769,21 +931,91 @@ def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | N
         key={"Low": 0, "Moderate": 1, "Elevated": 2}.__getitem__,
         default="NOT ASSESSED",
     )
-    any_assessed = transcript_assessed or visual_assessed
+    any_assessed = any(
+        (
+            transcript_assessed,
+            visual_assessed,
+            metadata_assessed,
+            policy_assessed,
+            semantic_assessed,
+        )
+    )
     overall_status = (
         "ASSESSED"
         if any_assessed
         else "NOT ASSESSED"
     )
     overall_summary = (
-        "Qualitative pattern indicators are based only on the supplied transcript "
-        "and thumbnail evidence; they do not predict or determine YouTube decisions. "
-        "Visual-only similarity does not raise the overall channel indicator."
+        "Qualitative pattern indicators combine available transcript, semantic, metadata, "
+        "policy-signal, and thumbnail evidence; they do not predict or determine YouTube "
+        "decisions. Visual-only similarity does not raise the overall channel indicator."
         if any_assessed
-        else "There is not enough transcript or thumbnail evidence to assess this channel."
+        else "There is not enough transcript, metadata, or thumbnail evidence to assess this channel."
+    )
+
+    has_moderate_evidence = any(
+        item["type"] == "repeated_phrase" and "middle" in item["sections"]
+        for item in transcript_evidence
+    ) or any(
+        item.get("confidence") in {"Moderate", "High"}
+        for item in (metadata_evidence + policy_evidence + semantic_evidence)
     )
 
     recommendations = _recommendations(evidence)
+    dimension_breakdown = [
+        {
+            "dimension": "Transcript Repetition",
+            "status": transcript_status,
+            "level": transcript_level,
+            "findings": len(transcript_evidence),
+            "notes": transcript_summary,
+        },
+        {
+            "dimension": "Semantic & Template Structure",
+            "status": semantic_status,
+            "level": semantic_level,
+            "findings": len(semantic_evidence),
+            "notes": semantic_summary,
+        },
+        {
+            "dimension": "Visual Repetition",
+            "status": visual_status,
+            "level": visual_level,
+            "findings": len(visual_evidence),
+            "notes": visual_summary,
+        },
+        {
+            "dimension": "Metadata Hygiene",
+            "status": metadata_status,
+            "level": metadata_level,
+            "findings": len(metadata_evidence),
+            "notes": metadata_summary,
+        },
+        {
+            "dimension": "Policy Signals",
+            "status": policy_status,
+            "level": policy_level,
+            "findings": len(policy_evidence),
+            "notes": policy_summary,
+        },
+        {
+            "dimension": "Reused Content",
+            "status": "NOT ASSESSED",
+            "level": "NOT ASSESSED",
+            "findings": 0,
+            "notes": "Requires external source provenance and transformation evidence.",
+        },
+    ]
+    policy_references = [
+        {
+            "policy_key": key,
+            "title": meta["title"],
+            "url": meta["url"],
+            "reviewed_on": meta["reviewed_on"],
+        }
+        for key, meta in POLICY_CATALOG.items()
+    ]
+
     return {
         "summary": {
             "status": overall_status,
@@ -791,11 +1023,7 @@ def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | N
             "text": overall_summary,
             "confidence": (
                 "Moderate"
-                if any(
-                    item["type"] == "repeated_phrase"
-                    and "middle" in item["sections"]
-                    for item in transcript_evidence
-                )
+                if has_moderate_evidence
                 else ("Low" if any_assessed else "NOT ASSESSED")
             ),
         },
@@ -822,7 +1050,50 @@ def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | N
                 visual_summary,
                 "Low",
             ),
+            "metadata": _indicator(
+                metadata_status,
+                metadata_level,
+                len(metadata_evidence),
+                metadata_summary,
+                (
+                    "Moderate"
+                    if any(
+                        item.get("confidence") in {"Moderate", "High"}
+                        for item in metadata_evidence
+                    )
+                    else "Low"
+                ),
+            ),
+            "policy": _indicator(
+                policy_status,
+                policy_level,
+                len(policy_evidence),
+                policy_summary,
+                (
+                    "Moderate"
+                    if any(
+                        item.get("confidence") in {"Moderate", "High"}
+                        for item in policy_evidence
+                    )
+                    else "Low"
+                ),
+            ),
+            "semantic": _indicator(
+                semantic_status,
+                semantic_level,
+                len(semantic_evidence),
+                semantic_summary,
+                (
+                    "Moderate"
+                    if any(
+                        item.get("confidence") in {"Moderate", "High"}
+                        for item in semantic_evidence
+                    )
+                    else "Low"
+                ),
+            ),
         },
+        "dimension_breakdown": dimension_breakdown,
         "repetitive_content": {
             "status": transcript_status,
             "level": transcript_level,
@@ -865,16 +1136,36 @@ def analyze_channel_risk(transcript_report: dict | None, visual_report: dict | N
                     visual_report.get("missing_thumbnails")
                 ),
             },
+            "metadata": {
+                "status": "ASSESSED" if metadata_assessed else "NOT ASSESSED",
+                "videos_analyzed": _count(metadata_report.get("videos_analyzed"))
+                if metadata_report
+                else 0,
+            },
+            "policy": {
+                "status": "ASSESSED" if policy_assessed else "NOT ASSESSED",
+                "videos_analyzed": _count(policy_report.get("videos_analyzed"))
+                if policy_report
+                else 0,
+            },
+            "semantic": {
+                "status": "ASSESSED" if semantic_assessed else "NOT ASSESSED",
+                "videos_analyzed": _count(semantic_report.get("videos_analyzed"))
+                if semantic_report
+                else 0,
+            },
             "reused_content": "NOT ASSESSED",
         },
         "limitations": [
-            "Similarity values are descriptive heuristics, not probabilities or policy determinations.",
+            "Similarity values and keyword matches are descriptive heuristics, not probabilities or policy determinations.",
             "Topic overlap, consistent branding, and recurring formats can produce similarity findings.",
             "The available reports do not establish original-source provenance or audience value.",
-            "Only the analyzed public videos and available transcripts/thumbnails are covered.",
+            "Raw video frames and audio tracks (such as footage reuse or TTS waveforms) are not assessed.",
+            "Only the analyzed public videos and available metadata, transcripts, and thumbnails are covered.",
         ],
         "policy_reference": {
             "url": "https://support.google.com/youtube/answer/1311392?hl=en",
-            "reviewed_on": "2026-12-20",
+            "reviewed_on": REVIEWED_ON,
         },
+        "policy_references": policy_references,
     }

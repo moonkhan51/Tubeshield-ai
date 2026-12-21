@@ -18,6 +18,7 @@ class TranscriptUnavailableError(RuntimeError):
 def fetch_public_transcript(
     video_id: str,
     languages: tuple[str, ...] = ("en",),
+    allow_fallback_language: bool = True,
 ) -> list[TranscriptSegment]:
     """Fetch a public transcript while preserving segment timestamps."""
     try:
@@ -25,18 +26,39 @@ def fetch_public_transcript(
     except ImportError as exc:
         raise TranscriptUnavailableError("Transcript support is not installed.") from exc
 
+    fetched = None
+    primary_exc: Exception | None = None
     try:
         api = YouTubeTranscriptApi()
         fetched = api.fetch(video_id, languages=list(languages))
     except AttributeError:
-        fetched = YouTubeTranscriptApi().get_transcript(
-            video_id,
-            languages=list(languages),
-        )
+        try:
+            fetched = YouTubeTranscriptApi().get_transcript(
+                video_id,
+                languages=list(languages),
+            )
+        except Exception as exc:
+            primary_exc = exc
     except Exception as exc:
+        primary_exc = exc
+
+    if fetched is None and allow_fallback_language:
+        try:
+            api = YouTubeTranscriptApi()
+            if hasattr(api, "list"):
+                transcript_list = api.list(video_id)
+            else:
+                transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+            first_transcript = next(iter(transcript_list), None)
+            if first_transcript is not None:
+                fetched = first_transcript.fetch()
+        except Exception:
+            fetched = None
+
+    if fetched is None:
         raise TranscriptUnavailableError(
             "No public transcript is available for this video, or access is restricted."
-        ) from exc
+        ) from primary_exc
 
     segments = []
     for item in fetched:

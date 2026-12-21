@@ -21,7 +21,7 @@ def test_homepage_renders_without_fake_results(monkeypatch, tmp_path):
     assert app.button[0].label == "Analyze Channel"
     assert any(element.value == "Channel Risk Intelligence" for element in app.subheader) is False
     assert any(
-        "Health and policy-risk analysis is not available yet" in element.value
+        "Enter a YouTube channel above to run an advisory health, metadata" in element.value
         for element in app.markdown
     )
 
@@ -103,8 +103,14 @@ def test_channel_flow_renders_visual_dashboard_without_network(monkeypatch, tmp_
     assert not app.exception
     assert any(element.value == "Visual Thumbnail Intelligence" for element in app.subheader)
     assert any(element.value == "Channel Risk Intelligence" for element in app.subheader)
+    assert any(element.value == "YouTube Policy Signal Review" for element in app.subheader)
+    assert any(element.value == "Metadata & Format Intelligence" for element in app.subheader)
+    assert any(element.value == "Semantic & Template Similarity" for element in app.subheader)
     assert any(element.label == "Thumbnails analyzed" for element in app.metric)
     persisted_report = load_analysis_result(config_module.DATABASE_PATH, 1)
     persisted_visual = load_visual_analysis_result(config_module.DATABASE_PATH, 1)
-    assert persisted_report["risk_intelligence"]["summary"]["status"] == "NOT ASSESSED"
+    assert persisted_report["risk_intelligence"]["summary"]["status"] == "ASSESSED"
+    assert persisted_report["metadata_intelligence"]["videos_analyzed"] == 1
+    assert persisted_report["policy_intelligence"]["videos_analyzed"] == 1
+    assert persisted_report["semantic_intelligence"]["status"] == "NOT ASSESSED"
     assert persisted_visual["thumbnails_analyzed"] == 1

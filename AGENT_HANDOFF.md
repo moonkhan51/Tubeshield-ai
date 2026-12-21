@@ -311,6 +311,22 @@ These are planned milestones, not implemented features.
 - Use AI only where it adds value; keep generated content traceable to real
   evidence and do not invent transcript or provenance claims.
 
+### Milestone 5–7 implementation status (branch `feature/milestone5-policy-and-metadata-intelligence`)
+
+Implemented on top of merged Milestones 1–4:
+
+- `modules/youtube_fetcher.py`: added `parse_iso8601_duration` and expanded `videos().list` to `part="statistics,snippet,contentDetails,status"` (tags, category, language, duration, caption availability, `made_for_kids`, `is_short`).
+- `modules/database.py`: added idempotent migrations on `fetched_videos` for `tags_json`, `duration_seconds`, `is_short`, `made_for_kids`, and `category_id`.
+- `modules/transcripts.py`: added optional `allow_fallback_language=True` fallback listing/fetching when primary language captions are unavailable.
+- `modules/metadata_intelligence.py`: title template/prefix similarity, sensational formatting cues, title-to-transcript mismatch cues, boilerplate descriptions, >15 hashtags, keyword stuffing, external link density, tag hygiene, Shorts ratio, and 24h upload-burst detection.
+- `modules/policy_knowledge.py`: dated `POLICY_CATALOG` (`2026-12-21`), deterministic policy signal scanner (`advertiser_friendly`, `spam_deceptive_practices`, `community_guidelines`, `copyright_and_ai_disclosure`), and optional `GEMINI_API_KEY` REST review (`run_optional_llm_policy_review`).
+- `modules/semantic_similarity.py`: local char+word TF-IDF + `TruncatedSVD` LSA embeddings, rhetorical/structural template comparison, speaking-rate uniformity cues, AI/template cliché density, lexical diversity, and optional `GEMINI_API_KEY` neural embeddings (`text-embedding-004`).
+- `modules/risk_intelligence.py`: backward-compatible combined scoring across transcript, semantic, visual, metadata, and policy dimensions with `dimension_breakdown` and `policy_references`. Visual-only similarity never raises the overall indicator; `reused_content` remains `NOT ASSESSED`.
+- `modules/report_exporter.py`: Markdown and JSON report exporters wired to Streamlit download buttons in `app.py`.
+- `tests/test_risk_benchmark.py`: 5 synthetic channel-archetype evaluation benchmarks.
+- `.github/workflows/ci.yml`: GitHub Actions CI running `pip check`, `pytest -q`, and `git diff --check`.
+- `.env.example`: documents optional `GEMINI_API_KEY`.
+
 ### Milestone 8 - production readiness and launch
 
 - Harden configuration, error handling, privacy/data retention, accessibility,
