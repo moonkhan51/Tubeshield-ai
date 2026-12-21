@@ -1,9 +1,10 @@
 """TubeShield AI Streamlit application."""
 
+from dataclasses import asdict
+import os
+
 from dotenv import load_dotenv
 import streamlit as st
-
-from dataclasses import asdict
 
 from modules.config import DATABASE_PATH, THUMBNAIL_CACHE_DIR
 from modules.database import (
@@ -43,6 +44,23 @@ from modules.youtube_fetcher import (
 )
 
 load_dotenv()
+
+
+def _load_streamlit_secrets_into_env() -> None:
+    """Populate API keys from Streamlit Cloud secrets when not already in env."""
+    try:
+        secrets = st.secrets
+        for key in ("YOUTUBE_API_KEY", "GEMINI_API_KEY"):
+            if not os.getenv(key) and key in secrets:
+                value = str(secrets[key]).strip()
+                if value:
+                    os.environ[key] = value
+    except Exception:
+        # Local runs without .streamlit/secrets.toml safely fall back to .env.
+        return
+
+
+_load_streamlit_secrets_into_env()
 initialize_database(DATABASE_PATH)
 
 st.set_page_config(page_title="TubeShield AI", page_icon="T", layout="wide")
